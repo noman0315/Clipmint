@@ -115,7 +115,7 @@ object AssCaptionGenerator {
         val borderStyle = if (preset.opaqueBox) 3 else 1
         val fontName = fontNameOverride?.takeIf { it.isNotBlank() } ?: preset.fontName
 
-        val clampedPlacement = placementFraction.coerceIn(0.25, 0.88)
+        val clampedPlacement = placementFraction.coerceIn(0.18, 0.88)
         val marginV = ((1.0 - clampedPlacement) * height).roundToInt().coerceAtLeast(40)
         val titleSize = (shortSide * 0.052).roundToInt().coerceAtLeast(22)
         val reactionSize = (shortSide * 0.11).roundToInt().coerceAtLeast(44)

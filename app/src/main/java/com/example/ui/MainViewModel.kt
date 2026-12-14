@@ -75,6 +75,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val clips: StateFlow<List<ClipEntity>> = db.clipDao().observeAllClips()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val channelProfiles: StateFlow<List<com.example.data.local.ChannelProfileEntity>> =
+        db.channelProfileDao().observeProfiles()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _keyTestResults = MutableStateFlow<Map<AiProvider, KeyTestResult>>(emptyMap())
     val keyTestResults: StateFlow<Map<AiProvider, KeyTestResult>> = _keyTestResults.asStateFlow()
 
@@ -198,6 +202,159 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isStopped = { pipelineStopped },
                 onUiUpdate = { ui -> _pipelineState.value = ui }
             )
+        }
+    }
+
+    /**
+     * One-click end-to-end "Generate Shorts" pipeline:
+     * Fetch/import -> Extract audio -> Transcribe -> Rank highlights -> Auto-render clips.
+     */
+    fun generateShortsEndToEnd(
+        sourceInput: String,
+        isLocalUri: Boolean,
+        quality: VideoQuality,
+        language: SpokenLanguage,
+        promptText: String,
+        explicitKind: String?,
+        aspectRatio: String,
+        defaultClipCount: Int,
+        onComplete: (Int) -> Unit = {}
+    ) {
+        if (pipelineJob?.isActive == true) return
+        pipelineStopped = false
+        pipelineJob = viewModelScope.launch {
+            _rankingStatus.value = "Step 1/4: Fetching & transcribing..."
+            val runId = app.database.clipRunDao().upsertRun(
+                ClipRunEntity(
+                    title = if (isLocalUri) "Local video" else "YouTube video",
+                    sourceUri = sourceInput,
+                    sourceIsUrl = !isLocalUri,
+                    status = "queued",
+                    progressPercent = 0,
+                    stageMessage = "Starting Generate Shorts...",
+                    profileId = settings.value.activeProfileId
+                )
+            )
+            Phase2PipelineRunner.run(
+                context = getApplication(),
+                runDao = app.database.clipRunDao(),
+                runId = runId,
+                sourceInput = sourceInput,
+                isLocalUri = isLocalUri,
+                quality = quality,
+                language = language,
+                settings = settings.value,
+                isStopped = { pipelineStopped },
+                onUiUpdate = { ui -> _pipelineState.value = ui }
+            )
+
+            val doneUi = _pipelineState.value
+            if (pipelineStopped || doneUi.stage != "done" || doneUi.transcriptPath == null) {
+                _rankingStatus.value = doneUi.errorMessage ?: "Pipeline stopped before ranking."
+                return@launch
+            }
+
+            // Step 2: Rank highlights using selected defaultClipCount and prompt
+            _rankingInProgress.value = true
+            _rankingStatus.value = "Step 3/4: Ranking $defaultClipCount highlight(s)..."
+            val transcriptFile = File(doneUi.transcriptPath)
+            val transcript = try {
+                TranscriptJsonCodec.fromJson(transcriptFile.readText())
+            } catch (e: Exception) {
+                _rankingStatus.value = "Failed to read transcript: ${e.message}"
+                _rankingInProgress.value = false
+                return@launch
+            }
+            val parsedLocal = PromptParser.parseLocal(promptText, defaultClipCount)
+                .copy(numClips = defaultClipCount, aspectRatio = aspectRatio)
+            val runDir = Phase2PipelineRunner.getRunDir(getApplication(), runId)
+            val rankRes = HighlightRanker.rankTranscript(
+                settings = settings.value,
+                runDir = runDir,
+                runId = runId,
+                videoTitle = doneUi.title.ifBlank { "Video" },
+                transcript = transcript,
+                userPrompt = promptText,
+                parsedOptions = parsedLocal,
+                explicitKind = explicitKind,
+                onProgress = { msg -> _rankingStatus.value = msg }
+            )
+            val ranked = rankRes.getOrElse { err ->
+                _rankingStatus.value = err.message ?: "Ranking failed."
+                _rankingInProgress.value = false
+                return@launch
+            }
+
+            val savedEntities = HighlightRanker.toClipEntities(runId, ranked).map { entity ->
+                val id = app.database.clipDao().upsertClip(entity)
+                entity.copy(id = id)
+            }
+            _rankingInProgress.value = false
+
+            // Step 3: Auto-render clips with selected aspect ratio & smart defaults
+            val sourceFile = runDir.listFiles()?.firstOrNull {
+                it.isFile && it.name.startsWith("source.") &&
+                    it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
+            }
+            var renderedCount = 0
+            if (sourceFile != null) {
+                val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
+                val activeProfile = channelProfiles.value.firstOrNull { it.id == settings.value.activeProfileId }
+                val defaultPreset = activeProfile?.defaultCaptionPreset ?: "bold"
+                val defaultCorner = activeProfile?.logoCorner ?: "top_right"
+
+                for (clip in savedEntities) {
+                    if (pipelineStopped) break
+                    _renderingClipId.value = clip.id
+                    _rankingStatus.value = "Step 4/4: Rendering clip ${clip.rank}/${savedEntities.size} ($aspectRatio)..."
+                    val opts = com.example.data.model.ClipEditOptions(
+                        captionPreset = defaultPreset,
+                        aspectRatio = aspectRatio,
+                        logoCorner = defaultCorner,
+                        cutPauses = true,
+                        punchIns = true,
+                        showEmojis = true,
+                        addSfx = true,
+                        useCustomSfxAuto = true,
+                        musicLevel = "medium"
+                    )
+                    com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, opts)
+                    val renderRes = ClipRenderer.renderClip(
+                        context = getApplication(),
+                        request = RenderRequest(
+                            clipId = clip.id,
+                            rank = clip.rank,
+                            title = clip.title,
+                            sourceVideo = sourceFile,
+                            outputDir = clipsOutDir,
+                            startSeconds = clip.startSeconds,
+                            endSeconds = clip.endSeconds,
+                            aspectRatio = aspectRatio,
+                            captionPreset = defaultPreset,
+                            words = transcript.words,
+                            layoutMode = clip.layout,
+                            encoderMode = settings.value.videoEncoder,
+                            editOptions = opts
+                        ),
+                        selfTest = selfTestReport.value
+                    ) { pct, msg ->
+                        _renderMessage.value = "$msg ($pct%)"
+                    }
+                    renderRes.onSuccess { outcome ->
+                        app.database.clipDao().upsertClip(
+                            clip.copy(
+                                filePath = outcome.outputFile.absolutePath,
+                                layout = outcome.layoutUsed
+                            )
+                        )
+                        renderedCount++
+                    }
+                }
+                _renderingClipId.value = null
+            }
+
+            _rankingStatus.value = "Done! $renderedCount/${savedEntities.size} Short(s) ready in Your Clips."
+            onComplete(renderedCount)
         }
     }
 
@@ -729,6 +886,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDailyApiCap(cap: Int) {
         viewModelScope.launch { settingsRepo.saveDailyApiCap(cap) }
+    }
+
+    fun addChannelProfile(name: String, defaultCaptionPreset: String, logoCorner: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val id = db.channelProfileDao().upsertProfile(
+                com.example.data.local.ChannelProfileEntity(
+                    name = clean.take(40),
+                    defaultCaptionPreset = defaultCaptionPreset,
+                    logoCorner = logoCorner
+                )
+            )
+            settingsRepo.saveActiveProfileId(id)
+        }
+    }
+
+    fun selectChannelProfile(profileId: Long) {
+        viewModelScope.launch { settingsRepo.saveActiveProfileId(profileId) }
+    }
+
+    fun deleteChannelProfile(profile: com.example.data.local.ChannelProfileEntity) {
+        viewModelScope.launch {
+            db.channelProfileDao().deleteProfile(profile)
+            if (settings.value.activeProfileId == profile.id) {
+                val fallback = channelProfiles.value.firstOrNull { it.id != profile.id }?.id ?: 1L
+                settingsRepo.saveActiveProfileId(fallback)
+            }
+        }
     }
 
     fun testProviderKey(provider: AiProvider, keyOverride: String? = null) {

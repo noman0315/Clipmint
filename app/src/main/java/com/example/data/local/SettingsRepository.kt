@@ -262,4 +262,10 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.LAST_YTDLP_CHECK] = timestampMillis
         }
     }
+
+    suspend fun saveActiveProfileId(profileId: Long) {
+        context.clipMintDataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_PROFILE_ID] = profileId
+        }
+    }
 }

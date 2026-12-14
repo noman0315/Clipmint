@@ -153,6 +153,9 @@ object ClipRenderer {
                 presetId = if (effPreset == "off") "bold" else effPreset,
                 sizeId = effSize,
                 placementFraction = placement,
+                activeColorOverride = opts.spokenWordColor.takeIf { it.isNotBlank() },
+                primaryColorOverride = opts.otherWordsColor.takeIf { it.isNotBlank() },
+                fontNameOverride = opts.captionFont.takeIf { it.isNotBlank() },
                 hookLine = opts.hookLine.ifBlank { request.hookLine },
                 persistentTitle = opts.persistentTitle.ifBlank { request.persistentTitle },
                 emojiEnabled = opts.showEmojis,
@@ -337,16 +340,17 @@ object ClipRenderer {
             nextInputIdx++
         } else -1
 
-        // Optional background music
+        // Optional background music (explicit track or auto-picked from Music Folder)
         val musicFile = opts.musicPath?.let { File(it) }?.takeIf { it.exists() }
-        val musicIdx = if (musicFile != null) {
+            ?: MediaLibraryManager.listMusicTracks(context).firstOrNull()
+        val musicIdx = if (musicFile != null && (opts.musicPath != null || opts.musicLevel.isNotBlank())) {
             inputs.addAll(listOf("-stream_loop", "-1", "-i", musicFile.absolutePath))
             nextInputIdx++
         } else -1
 
-        // Optional synthesized SFX files
+        // Optional custom (auto-selected) or synthesized SFX files
         val sfxInputs = sfxCues.map { cue ->
-            val wav = SfxGenerator.getOrCreateSfx(context, cue.kind)
+            val wav = MediaLibraryManager.resolveSfxFile(context, cue.kind, opts.useCustomSfxAuto)
             inputs.addAll(listOf("-i", wav.absolutePath))
             cue to nextInputIdx++
         }
@@ -460,7 +464,8 @@ object ClipRenderer {
         mixInputs.add("[$aLabel]")
 
         if (musicIdx >= 0) {
-            val vol = opts.musicVolume.coerceIn(0.02f, 0.5f)
+            val levelVol = MediaLibraryManager.musicVolumeForLevel(opts.musicLevel)
+            val vol = levelVol.coerceIn(0.05f, 0.50f)
             if (opts.duckMusic) {
                 filters.add("[$aLabel]asplit=2[avoice][asc]")
                 filters.add("[$musicIdx:a]volume=${fmt(vol.toDouble())}[amusraw]")

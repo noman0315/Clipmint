@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
             val boostStatus by viewModel.boostStatus.collectAsStateWithLifecycle()
             val runs by viewModel.runs.collectAsStateWithLifecycle()
             val clips by viewModel.clips.collectAsStateWithLifecycle()
+            val channelProfiles by viewModel.channelProfiles.collectAsStateWithLifecycle()
             val unfinishedRun = runs.firstOrNull { it.status != "done" }
 
             LaunchedEffect(Unit) {
@@ -251,6 +252,26 @@ class MainActivity : ComponentActivity() {
                                                 launchSingleTop = true
                                                 restoreState = true
                                             }
+                                        },
+                                        onGenerateShorts = { src, isLocal, quality, lang, prompt, kind, ratio, count ->
+                                            viewModel.generateShortsEndToEnd(
+                                                sourceInput = src,
+                                                isLocalUri = isLocal,
+                                                quality = quality,
+                                                language = lang,
+                                                promptText = prompt,
+                                                explicitKind = kind,
+                                                aspectRatio = ratio,
+                                                defaultClipCount = count
+                                            ) {
+                                                navController.navigate(Routes.CLIPS) {
+                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                        saveState = true
+                                                    }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            }
                                         }
                                     )
                                 }
@@ -330,7 +351,11 @@ class MainActivity : ComponentActivity() {
                                         onTestKey = viewModel::testProviderKey,
                                         onOpenSelfTest = { navController.navigate(Routes.SELF_TEST) },
                                         onUpdateYtDlp = viewModel::updateYtDlpEngine,
-                                        onClearSpace = viewModel::clearTemporarySpace
+                                        onClearSpace = viewModel::clearTemporarySpace,
+                                        channelProfiles = channelProfiles,
+                                        onAddProfile = viewModel::addChannelProfile,
+                                        onSelectProfile = viewModel::selectChannelProfile,
+                                        onDeleteProfile = viewModel::deleteChannelProfile
                                     )
                                 }
                                 composable(Routes.SELF_TEST) {

@@ -116,7 +116,17 @@ fun CreateScreen(
     onParsePrompt: (String) -> Unit,
     onSavePrompt: (String) -> Unit,
     onRankTranscript: (String, String?) -> Unit,
-    onOpenClipsTab: () -> Unit
+    onOpenClipsTab: () -> Unit,
+    onGenerateShorts: (
+        sourceInput: String,
+        isLocalUri: Boolean,
+        quality: VideoQuality,
+        language: SpokenLanguage,
+        promptText: String,
+        explicitKind: String?,
+        aspectRatio: String,
+        defaultClipCount: Int
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> }
 ) {
     var urlInput by remember { mutableStateOf("") }
     var selectedLocalUri by remember { mutableStateOf<Uri?>(null) }
@@ -130,6 +140,8 @@ fun CreateScreen(
     var replacementKey by remember { mutableStateOf("") }
     var promptText by remember { mutableStateOf("") }
     var selectedKind by remember { mutableStateOf<String?>(null) }
+    var selectedAspectRatio by remember { mutableStateOf("9:16") }
+    var selectedClipCount by remember { mutableStateOf(5) }
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
@@ -197,7 +209,7 @@ fun CreateScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Fetch & transcribe (Phase 2)",
+                    text = "AI Shorts Studio",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -789,11 +801,104 @@ fun CreateScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Text("Shape / Aspect ratio", style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("9:16", "16:9", "1:1", "4:5").forEach { ar ->
+                        FilterChip(
+                            selected = selectedAspectRatio == ar,
+                            onClick = { selectedAspectRatio = ar },
+                            label = { Text(ar) },
+                            modifier = Modifier.testTag("create_ratio_${ar.replace(':', '_')}")
+                        )
+                    }
+                }
+
+                Text("Default clips", style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(5, 10, 15, 20, 50).forEach { count ->
+                        FilterChip(
+                            selected = selectedClipCount == count,
+                            onClick = { selectedClipCount = count },
+                            label = { Text("$count") },
+                            modifier = Modifier.testTag("create_clips_count_$count")
+                        )
+                    }
+                }
             }
         }
 
-        // Start Button
+        // One-Click Generate Shorts Button (fetch -> transcribe -> rank -> auto-edit & render)
         Button(
+            onClick = {
+                val local = selectedLocalUri
+                if (local != null) {
+                    onGenerateShorts(
+                        local.toString(),
+                        true,
+                        quality,
+                        language,
+                        promptText,
+                        selectedKind,
+                        selectedAspectRatio,
+                        selectedClipCount
+                    )
+                } else if (onIsMeteredNetwork()) {
+                    showMeteredDialog = true
+                } else {
+                    onGenerateShorts(
+                        urlInput.trim(),
+                        false,
+                        quality,
+                        language,
+                        promptText,
+                        selectedKind,
+                        selectedAspectRatio,
+                        selectedClipCount
+                    )
+                }
+            },
+            enabled = canStart && !rankingInProgress,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .testTag("create_generate_shorts_button"),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            if (pipeline.isActive || rankingInProgress) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary
+                )
+            } else {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (pipeline.isActive || rankingInProgress) "Generating Shorts..."
+                else "Generate Shorts ($selectedClipCount • $selectedAspectRatio)",
+                style = MaterialTheme.typography.titleSmall
+            )
+        }
+
+        rankingStatus?.let { status ->
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable {
+                        if (status.contains("Your Clips")) onOpenClipsTab()
+                    }
+                    .padding(horizontal = 4.dp)
+            )
+        }
+
+        // Secondary step-by-step button
+        OutlinedButton(
             onClick = {
                 val local = selectedLocalUri
                 if (local != null) {
@@ -807,15 +912,13 @@ fun CreateScreen(
             enabled = canStart,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(48.dp)
                 .testTag("create_start_phase2_button"),
             shape = RoundedCornerShape(14.dp)
         ) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
             Text(
-                text = if (pipeline.isActive) "Processing..." else "Fetch & Transcribe",
-                style = MaterialTheme.typography.titleSmall
+                text = if (pipeline.isActive) "Processing..." else "Fetch & Transcribe only",
+                style = MaterialTheme.typography.labelLarge
             )
         }
 

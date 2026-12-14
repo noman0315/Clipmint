@@ -101,7 +101,11 @@ fun SettingsScreen(
     onTestKey: (AiProvider, String) -> Unit,
     onOpenSelfTest: () -> Unit,
     onUpdateYtDlp: () -> Unit,
-    onClearSpace: ((String) -> Unit) -> Unit
+    onClearSpace: ((String) -> Unit) -> Unit,
+    channelProfiles: List<com.example.data.local.ChannelProfileEntity> = emptyList(),
+    onAddProfile: (name: String, captionPreset: String, logoCorner: String) -> Unit = { _, _, _ -> },
+    onSelectProfile: (Long) -> Unit = {},
+    onDeleteProfile: (com.example.data.local.ChannelProfileEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
     var editingProvider by remember(settings.primaryProvider) { mutableStateOf(settings.primaryProvider) }
@@ -584,6 +588,95 @@ fun SettingsScreen(
                             label = { Text(lang.displayName, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
+                }
+            }
+        }
+
+        // Channel Profiles ("Copy the look" defaults)
+        var newProfileName by remember { mutableStateOf("") }
+        var newProfilePreset by remember { mutableStateOf("bold") }
+        var newProfileCorner by remember { mutableStateOf("top_right") }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Channel profiles", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Save caption style & watermark corner presets per channel.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (channelProfiles.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        channelProfiles.forEach { profile ->
+                            val active = profile.id == settings.activeProfileId
+                            FilterChip(
+                                selected = active,
+                                onClick = { onSelectProfile(profile.id) },
+                                label = { Text("${profile.name} (${profile.defaultCaptionPreset})") },
+                                trailingIcon = {
+                                    TextButton(
+                                        onClick = { onDeleteProfile(profile) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Text("×", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = newProfileName,
+                    onValueChange = { newProfileName = it.take(40) },
+                    label = { Text("New channel name") },
+                    placeholder = { Text("e.g. Gaming Shorts, Podcast Clips") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_profile_name_input")
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("bold", "punch", "clean", "comic").forEach { preset ->
+                        FilterChip(
+                            selected = newProfilePreset == preset,
+                            onClick = { newProfilePreset = preset },
+                            label = { Text(preset.replaceFirstChar { it.uppercase() }) }
+                        )
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "top_left" to "Top L",
+                        "top_right" to "Top R",
+                        "bottom_left" to "Bot L",
+                        "bottom_right" to "Bot R"
+                    ).forEach { (id, lbl) ->
+                        FilterChip(
+                            selected = newProfileCorner == id,
+                            onClick = { newProfileCorner = id },
+                            label = { Text(lbl) }
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (newProfileName.isNotBlank()) {
+                            onAddProfile(newProfileName, newProfilePreset, newProfileCorner)
+                            newProfileName = ""
+                        }
+                    },
+                    enabled = newProfileName.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_add_profile_button")
+                ) {
+                    Text("Save channel profile")
                 }
             }
         }

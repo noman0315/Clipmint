@@ -5,7 +5,11 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,7 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -26,6 +33,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
@@ -63,8 +71,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.media.TranscriptWord
 import com.example.core.ranking.PromptParser
+import com.example.core.render.MediaLibraryManager
 import com.example.data.local.ClipEntity
 import com.example.data.model.ClipEditOptions
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import java.io.File
 import java.io.FileOutputStream
 
@@ -94,6 +105,10 @@ fun ClipEditorCard(
     val context = LocalContext.current
     var activeTab by remember { mutableStateOf(EditorTab.TRIM) }
     var showCaptionEditor by remember { mutableStateOf(false) }
+    var sfxTagChoice by remember { mutableStateOf("whoosh") }
+    var musicTrackCount by remember { mutableIntStateOf(MediaLibraryManager.listMusicTracks(context).size) }
+    var customSfxCount by remember { mutableIntStateOf(MediaLibraryManager.listCustomSfx(context).size) }
+    var reactionLibCount by remember { mutableIntStateOf(MediaLibraryManager.listReactionImages(context).size) }
 
     val logoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -111,10 +126,11 @@ fun ClipEditorCard(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            val saved = copyUriToLocalFile(context, uri, "reaction_${clip.id}.png")
+            val saved = MediaLibraryManager.importReactionToLibrary(context, uri)
             if (saved != null) {
+                reactionLibCount = MediaLibraryManager.listReactionImages(context).size
                 onOptionsChange(options.copy(reactionImagePath = saved.absolutePath, reactionEmoji = ""))
-                Toast.makeText(context, "Reaction image added.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Added to Reaction Library.", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -123,10 +139,42 @@ fun ClipEditorCard(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val saved = copyUriToLocalFile(context, uri, "music_${clip.id}.mp3")
+            val saved = MediaLibraryManager.importAudioToLibrary(
+                context, uri, MediaLibraryManager.musicDir(context), "track"
+            )
             if (saved != null) {
+                musicTrackCount = MediaLibraryManager.listMusicTracks(context).size
                 onOptionsChange(options.copy(musicPath = saved.absolutePath))
-                Toast.makeText(context, "Background music selected.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Music track added to folder.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val musicFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            val count = MediaLibraryManager.importMusicFolder(context, treeUri)
+            val all = MediaLibraryManager.listMusicTracks(context)
+            musicTrackCount = all.size
+            if (count > 0 && all.isNotEmpty()) {
+                onOptionsChange(options.copy(musicPath = all.first().absolutePath))
+                Toast.makeText(context, "Imported $count track(s) into Music Folder.", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "No audio files found in that folder.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val sfxPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val saved = MediaLibraryManager.importSfxToLibrary(context, uri, sfxTagChoice)
+            if (saved != null) {
+                customSfxCount = MediaLibraryManager.listCustomSfx(context).size
+                onOptionsChange(options.copy(addSfx = true, useCustomSfxAuto = true))
+                Toast.makeText(context, "Saved '$sfxTagChoice' SFX (auto-selected on render).", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -345,6 +393,50 @@ fun ClipEditorCard(
                         }
                     }
 
+                    Text("Caption font", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = options.captionFont.isBlank(),
+                                onClick = { onOptionsChange(options.copy(captionFont = "")) },
+                                label = { Text("Preset default") }
+                            )
+                        }
+                        items(MediaLibraryManager.BUILT_IN_FONTS) { font ->
+                            FilterChip(
+                                selected = options.captionFont == font,
+                                onClick = { onOptionsChange(options.copy(captionFont = font)) },
+                                label = { Text(font) }
+                            )
+                        }
+                    }
+
+                    Text("Spoken word color (highlighted as creator speaks)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(MediaLibraryManager.SPOKEN_WORD_COLORS) { (hex, label) ->
+                            val selected = options.spokenWordColor.equals(hex, ignoreCase = true)
+                            ColorSwatchChip(
+                                hex = hex,
+                                label = label,
+                                selected = selected,
+                                onClick = { onOptionsChange(options.copy(spokenWordColor = hex)) }
+                            )
+                        }
+                    }
+
+                    Text("Other words color", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(MediaLibraryManager.OTHER_WORD_COLORS) { (hex, label) ->
+                            val selected = options.otherWordsColor.equals(hex, ignoreCase = true)
+                            ColorSwatchChip(
+                                hex = hex,
+                                label = label,
+                                selected = selected,
+                                onClick = { onOptionsChange(options.copy(otherWordsColor = hex)) }
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -363,13 +455,18 @@ fun ClipEditorCard(
                         }
                     }
 
-                    Text("Vertical placement", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0.28 to "Top", 0.52 to "Middle", 0.72 to "Lower", 0.85 to "Bottom").forEach { (pos, lbl) ->
+                    Text("Placement", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            ClipEditOptions.PLACEMENT_TOP to "Top",
+                            ClipEditOptions.PLACEMENT_MIDDLE to "Middle",
+                            ClipEditOptions.PLACEMENT_BOTTOM to "Bottom"
+                        ).forEach { (pos, lbl) ->
                             FilterChip(
-                                selected = kotlin.math.abs(options.captionPlacement - pos) < 0.08,
+                                selected = kotlin.math.abs(options.captionPlacement - pos) < 0.10,
                                 onClick = { onOptionsChange(options.copy(captionPlacement = pos)) },
-                                label = { Text(lbl) }
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("placement_${lbl.lowercase()}")
                             )
                         }
                     }
@@ -389,6 +486,141 @@ fun ClipEditorCard(
                 }
 
                 EditorTab.EXTRAS -> {
+                    // Music Folder + Low / Medium / High presets
+                    Text(
+                        "Music folder ($musicTrackCount track(s) saved)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { musicFolderPicker.launch(null) },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("editor_music_folder_button")
+                        ) {
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Music folder")
+                        }
+                        OutlinedButton(
+                            onClick = { musicPicker.launch(arrayOf("audio/*")) },
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) {
+                            Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add track")
+                        }
+                        if (!options.musicPath.isNullOrBlank()) {
+                            IconButton(onClick = { onOptionsChange(options.copy(musicPath = null)) }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear track")
+                            }
+                        }
+                    }
+                    Text("Music volume level", style = MaterialTheme.typography.labelSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("low" to "Low (10%)", "medium" to "Medium (20%)", "high" to "High (35%)").forEach { (id, lbl) ->
+                            FilterChip(
+                                selected = options.musicLevel.equals(id, ignoreCase = true),
+                                onClick = {
+                                    onOptionsChange(
+                                        options.copy(
+                                            musicLevel = id,
+                                            musicVolume = MediaLibraryManager.musicVolumeForLevel(id)
+                                        )
+                                    )
+                                },
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("music_level_$id")
+                            )
+                        }
+                    }
+                    EditSwitchRow(
+                        title = "Auto-duck music under voice",
+                        subtitle = "Lowers music automatically when the speaker talks",
+                        checked = options.duckMusic,
+                        tag = "toggle_duck_music",
+                        onCheckedChange = { onOptionsChange(options.copy(duckMusic = it)) }
+                    )
+
+                    HorizontalDivider()
+
+                    // Custom Sound Effects (SFX) auto-select library
+                    Text(
+                        "Sound effects library ($customSfxCount custom SFX)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Import your own SFX tagged by moment — ClipMint auto-selects them at punch-ins, openers & emoji hits.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    EditSwitchRow(
+                        title = "Auto-select custom SFX",
+                        subtitle = "Falls back to built-in synthesized SFX if folder is empty",
+                        checked = options.useCustomSfxAuto,
+                        tag = "toggle_custom_sfx_auto",
+                        onCheckedChange = { onOptionsChange(options.copy(useCustomSfxAuto = it)) }
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("whoosh", "pop", "ding", "boom", "laugh")) { tag ->
+                            FilterChip(
+                                selected = sfxTagChoice == tag,
+                                onClick = { sfxTagChoice = tag },
+                                label = { Text(tag.replaceFirstChar { it.uppercase() }) }
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { sfxPicker.launch(arrayOf("audio/*")) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("editor_import_sfx_button")
+                    ) {
+                        Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import custom '$sfxTagChoice' sound effect")
+                    }
+
+                    HorizontalDivider()
+
+                    // Reaction Library
+                    Text(
+                        "Reaction library ($reactionLibCount custom images)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Adds a punchy sticker or emoji badge in the corner to amplify emotion & boost viewer retention.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(MediaLibraryManager.REACTION_PRESETS) { preset ->
+                            FilterChip(
+                                selected = options.reactionEmoji == preset.emoji && options.reactionImagePath.isNullOrBlank(),
+                                onClick = {
+                                    onOptionsChange(options.copy(reactionEmoji = preset.emoji, reactionImagePath = null))
+                                },
+                                label = { Text(if (preset.emoji.isEmpty()) preset.label else "${preset.emoji} ${preset.label}") }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { reactionPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (options.reactionImagePath.isNullOrBlank()) "Add reaction image/GIF" else "Change reaction image")
+                        }
+                        if (!options.reactionImagePath.isNullOrBlank()) {
+                            IconButton(onClick = { onOptionsChange(options.copy(reactionImagePath = null)) }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Remove reaction image")
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
                     // Logo overlay
                     Text("Logo watermark", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -414,66 +646,6 @@ fun ClipEditorCard(
                                     onClick = { onOptionsChange(options.copy(logoCorner = id)) },
                                     label = { Text(lbl) }
                                 )
-                            }
-                        }
-                    }
-
-                    // Background music
-                    Text("Background music", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = { musicPicker.launch(arrayOf("audio/*")) },
-                            modifier = Modifier.weight(1f).height(48.dp)
-                        ) {
-                            Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (options.musicPath.isNullOrBlank()) "Pick audio" else "Change audio")
-                        }
-                        if (!options.musicPath.isNullOrBlank()) {
-                            IconButton(onClick = { onOptionsChange(options.copy(musicPath = null)) }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Remove music")
-                            }
-                        }
-                    }
-                    if (!options.musicPath.isNullOrBlank()) {
-                        Text("Music volume: ${(options.musicVolume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                        Slider(
-                            value = options.musicVolume,
-                            onValueChange = { onOptionsChange(options.copy(musicVolume = it)) },
-                            valueRange = 0.04f..0.45f
-                        )
-                        EditSwitchRow(
-                            title = "Auto-duck music under voice",
-                            subtitle = "Lowers music automatically when the speaker talks",
-                            checked = options.duckMusic,
-                            tag = "toggle_duck_music",
-                            onCheckedChange = { onOptionsChange(options.copy(duckMusic = it)) }
-                        )
-                    }
-
-                    // Reaction stamp or image
-                    Text("Reaction stamp", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("", "🔥", "😱", "😂", "💯", "🤯").forEach { emoji ->
-                            FilterChip(
-                                selected = options.reactionEmoji == emoji && options.reactionImagePath.isNullOrBlank(),
-                                onClick = { onOptionsChange(options.copy(reactionEmoji = emoji, reactionImagePath = null)) },
-                                label = { Text(if (emoji.isEmpty()) "None" else emoji) }
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = { reactionPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            modifier = Modifier.weight(1f).height(48.dp)
-                        ) {
-                            Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (options.reactionImagePath.isNullOrBlank()) "Or pick reaction image" else "Change reaction image")
-                        }
-                        if (!options.reactionImagePath.isNullOrBlank()) {
-                            IconButton(onClick = { onOptionsChange(options.copy(reactionImagePath = null)) }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Remove reaction image")
                             }
                         }
                     }
@@ -648,5 +820,44 @@ private fun copyUriToLocalFile(context: android.content.Context, uri: Uri, fileN
         dest
     } catch (_: Exception) {
         null
+    }
+}
+
+@Composable
+private fun ColorSwatchChip(
+    hex: String,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val swatchColor = remember(hex) {
+        try {
+            Color(android.graphics.Color.parseColor("#$hex"))
+        } catch (_: Exception) {
+            Color.White
+        }
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(20.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(swatchColor)
+                .border(1.dp, Color.Black.copy(alpha = 0.25f), CircleShape)
+        )
+        Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
     }
 }

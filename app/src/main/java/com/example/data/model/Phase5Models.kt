@@ -4,15 +4,18 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Non-destructive per-clip Phase 5 editing configuration.
+ * Non-destructive per-clip editing configuration.
  * Persisted as JSON alongside the clip inside the run folder so Room schema stays stable.
  */
 data class ClipEditOptions(
     val trimStartSeconds: Double? = null,
     val trimEndSeconds: Double? = null,
     val captionPreset: String = "bold",
+    val captionFont: String = "",
+    val spokenWordColor: String = "",
+    val otherWordsColor: String = "",
     val captionSize: String = "m",
-    val captionPlacement: Double = 0.72,
+    val captionPlacement: Double = PLACEMENT_BOTTOM,
     val aspectRatio: String = "9:16",
     val layoutMode: String = "auto",
     val frameCropX: Float = 0.5f,
@@ -26,10 +29,12 @@ data class ClipEditOptions(
     val replayOpener: Boolean = false,
     val showEmojis: Boolean = false,
     val addSfx: Boolean = false,
+    val useCustomSfxAuto: Boolean = true,
     val logoPath: String? = null,
     val logoCorner: String = "top_right",
     val musicPath: String? = null,
-    val musicVolume: Float = 0.14f,
+    val musicLevel: String = "medium", // "low", "medium", "high"
+    val musicVolume: Float = 0.20f,
     val duckMusic: Boolean = true,
     val reactionEmoji: String = "",
     val reactionImagePath: String? = null,
@@ -42,6 +47,9 @@ data class ClipEditOptions(
         if (trimStartSeconds != null) obj.put("trimStartSeconds", trimStartSeconds)
         if (trimEndSeconds != null) obj.put("trimEndSeconds", trimEndSeconds)
         obj.put("captionPreset", captionPreset)
+        obj.put("captionFont", captionFont)
+        obj.put("spokenWordColor", spokenWordColor)
+        obj.put("otherWordsColor", otherWordsColor)
         obj.put("captionSize", captionSize)
         obj.put("captionPlacement", captionPlacement)
         obj.put("aspectRatio", aspectRatio)
@@ -57,9 +65,11 @@ data class ClipEditOptions(
         obj.put("replayOpener", replayOpener)
         obj.put("showEmojis", showEmojis)
         obj.put("addSfx", addSfx)
+        obj.put("useCustomSfxAuto", useCustomSfxAuto)
         if (!logoPath.isNullOrBlank()) obj.put("logoPath", logoPath)
         obj.put("logoCorner", logoCorner)
         if (!musicPath.isNullOrBlank()) obj.put("musicPath", musicPath)
+        obj.put("musicLevel", musicLevel)
         obj.put("musicVolume", musicVolume.toDouble())
         obj.put("duckMusic", duckMusic)
         obj.put("reactionEmoji", reactionEmoji)
@@ -73,6 +83,10 @@ data class ClipEditOptions(
     }
 
     companion object {
+        const val PLACEMENT_TOP = 0.22
+        const val PLACEMENT_MIDDLE = 0.50
+        const val PLACEMENT_BOTTOM = 0.78
+
         fun fromJson(raw: String): ClipEditOptions {
             val obj = JSONObject(raw)
             val overrides = mutableMapOf<Int, String>()
@@ -89,8 +103,11 @@ data class ClipEditOptions(
                 trimStartSeconds = if (obj.has("trimStartSeconds")) obj.optDouble("trimStartSeconds") else null,
                 trimEndSeconds = if (obj.has("trimEndSeconds")) obj.optDouble("trimEndSeconds") else null,
                 captionPreset = obj.optString("captionPreset", "bold"),
+                captionFont = obj.optString("captionFont", ""),
+                spokenWordColor = obj.optString("spokenWordColor", ""),
+                otherWordsColor = obj.optString("otherWordsColor", ""),
                 captionSize = obj.optString("captionSize", "m"),
-                captionPlacement = obj.optDouble("captionPlacement", 0.72),
+                captionPlacement = obj.optDouble("captionPlacement", PLACEMENT_BOTTOM),
                 aspectRatio = obj.optString("aspectRatio", "9:16"),
                 layoutMode = obj.optString("layoutMode", "auto"),
                 frameCropX = obj.optDouble("frameCropX", 0.5).toFloat(),
@@ -104,10 +121,12 @@ data class ClipEditOptions(
                 replayOpener = obj.optBoolean("replayOpener", false),
                 showEmojis = obj.optBoolean("showEmojis", false),
                 addSfx = obj.optBoolean("addSfx", false),
+                useCustomSfxAuto = obj.optBoolean("useCustomSfxAuto", true),
                 logoPath = obj.optString("logoPath").takeIf { it.isNotBlank() },
                 logoCorner = obj.optString("logoCorner", "top_right"),
                 musicPath = obj.optString("musicPath").takeIf { it.isNotBlank() },
-                musicVolume = obj.optDouble("musicVolume", 0.14).toFloat(),
+                musicLevel = obj.optString("musicLevel", "medium"),
+                musicVolume = obj.optDouble("musicVolume", 0.20).toFloat(),
                 duckMusic = obj.optBoolean("duckMusic", true),
                 reactionEmoji = obj.optString("reactionEmoji", ""),
                 reactionImagePath = obj.optString("reactionImagePath").takeIf { it.isNotBlank() },
