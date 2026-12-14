@@ -1,0 +1,214 @@
+package com.example.core.render
+
+import com.example.core.media.TranscriptWord
+import kotlin.math.roundToInt
+
+data class CaptionPresetStyle(
+    val id: String,
+    val label: String,
+    val fontName: String,
+    val fontFile: String,
+    val sizeFraction: Double,
+    val outlineFraction: Double,
+    val shadowFraction: Double,
+    val spacing: Int,
+    val primaryHex: String,   // RRGGBB
+    val activeHex: String,    // RRGGBB
+    val edgeHex: String,      // RRGGBB
+    val upperCase: Boolean,
+    val wordsPerLine: Int,
+    val maxChars: Int,
+    val popEffect: Boolean,
+    val opaqueBox: Boolean
+)
+
+/**
+ * Generates Advanced SubStation Alpha (.ass) word-by-word highlighted subtitles
+ * using the exact style presets and size multipliers from ClipMint Appendix B.
+ */
+object AssCaptionGenerator {
+
+    val PRESETS: Map<String, CaptionPresetStyle> = linkedMapOf(
+        "bold" to CaptionPresetStyle(
+            id = "bold", label = "Bold", fontName = "Montserrat Black", fontFile = "Montserrat-Black.ttf",
+            sizeFraction = 0.084, outlineFraction = 0.0095, shadowFraction = 0.004, spacing = 0,
+            primaryHex = "FFFFFF", activeHex = "FFE14D", edgeHex = "000000",
+            upperCase = true, wordsPerLine = 3, maxChars = 18, popEffect = true, opaqueBox = false
+        ),
+        "punch" to CaptionPresetStyle(
+            id = "punch", label = "Punch", fontName = "Anton", fontFile = "Anton-Regular.ttf",
+            sizeFraction = 0.112, outlineFraction = 0.0085, shadowFraction = 0.006, spacing = 1,
+            primaryHex = "FFFFFF", activeHex = "4DFF7C", edgeHex = "000000",
+            upperCase = true, wordsPerLine = 2, maxChars = 14, popEffect = true, opaqueBox = false
+        ),
+        "clean" to CaptionPresetStyle(
+            id = "clean", label = "Clean", fontName = "Montserrat ExtraBold", fontFile = "Montserrat-ExtraBold.ttf",
+            sizeFraction = 0.056, outlineFraction = 0.013, shadowFraction = 0.0, spacing = 0,
+            primaryHex = "FFFFFF", activeHex = "FFD54A", edgeHex = "000000",
+            upperCase = false, wordsPerLine = 5, maxChars = 30, popEffect = false, opaqueBox = true
+        ),
+        "comic" to CaptionPresetStyle(
+            id = "comic", label = "Comic", fontName = "Bangers", fontFile = "Bangers-Regular.ttf",
+            sizeFraction = 0.104, outlineFraction = 0.0095, shadowFraction = 0.005, spacing = 2,
+            primaryHex = "FFFFFF", activeHex = "FFD43B", edgeHex = "3B1F6E",
+            upperCase = true, wordsPerLine = 3, maxChars = 18, popEffect = true, opaqueBox = false
+        )
+    )
+
+    val SIZE_MULTIPLIERS: Map<String, Double> = mapOf(
+        "s" to 0.8,
+        "m" to 1.0,
+        "l" to 1.2,
+        "xl" to 1.4
+    )
+
+    fun rgbToAssColor(rrggbb: String, alphaHex: String = "00"): String {
+        val clean = rrggbb.removePrefix("#").padStart(6, '0').take(6)
+        val r = clean.substring(0, 2)
+        val g = clean.substring(2, 4)
+        val b = clean.substring(4, 6)
+        return "&H$alphaHex$b$g$r"
+    }
+
+    fun formatAssTime(seconds: Double): String {
+        val safe = seconds.coerceAtLeast(0.0)
+        val totalCs = (safe * 100.0).roundToInt()
+        val cs = totalCs % 100
+        val totalSec = totalCs / 100
+        val s = totalSec % 60
+        val totalMin = totalSec / 60
+        val m = totalMin % 60
+        val h = totalMin / 60
+        return String.format("%d:%02d:%02d.%02d", h, m, s, cs)
+    }
+
+    fun generateAss(
+        words: List<TranscriptWord>,
+        clipStartSeconds: Double,
+        clipDurationSeconds: Double,
+        width: Int,
+        height: Int,
+        presetId: String = "bold",
+        sizeId: String = "m",
+        placementFraction: Double = 0.72, // 0.25 (top) to 0.88 (bottom)
+        activeColorOverride: String? = null,
+        primaryColorOverride: String? = null,
+        fontNameOverride: String? = null,
+        hookLine: String? = null,
+        persistentTitle: String? = null
+    ): String {
+        val preset = PRESETS[presetId.lowercase()] ?: PRESETS.getValue("bold")
+        val sizeMult = SIZE_MULTIPLIERS[sizeId.lowercase()] ?: 1.0
+        val shortSide = minOf(width, height).toDouble()
+        val fontSize = (shortSide * preset.sizeFraction * sizeMult).roundToInt().coerceAtLeast(24)
+        val outline = (shortSide * preset.outlineFraction).coerceAtLeast(1.0)
+        val shadow = (shortSide * preset.shadowFraction).coerceAtLeast(0.0)
+
+        val primaryColor = rgbToAssColor(primaryColorOverride ?: preset.primaryHex)
+        val activeColor = rgbToAssColor(activeColorOverride ?: preset.activeHex)
+        val edgeColor = rgbToAssColor(preset.edgeHex)
+        val backColor = if (preset.opaqueBox) "&H80000000" else "&H00000000"
+        val borderStyle = if (preset.opaqueBox) 3 else 1
+        val fontName = fontNameOverride?.takeIf { it.isNotBlank() } ?: preset.fontName
+
+        val clampedPlacement = placementFraction.coerceIn(0.25, 0.88)
+        val marginV = ((1.0 - clampedPlacement) * height).roundToInt().coerceAtLeast(40)
+        val titleSize = (shortSide * 0.052).roundToInt().coerceAtLeast(22)
+
+        val sb = StringBuilder()
+        sb.appendLine("[Script Info]")
+        sb.appendLine("ScriptType: v4.00+")
+        sb.appendLine("PlayResX: $width")
+        sb.appendLine("PlayResY: $height")
+        sb.appendLine("WrapStyle: 2")
+        sb.appendLine("ScaledBorderAndShadow: yes")
+        sb.appendLine()
+        sb.appendLine("[V4+ Styles]")
+        sb.appendLine("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding")
+        sb.appendLine("Style: Default,$fontName,$fontSize,$primaryColor,$activeColor,$edgeColor,$backColor,-1,0,0,0,100,100,${preset.spacing},0,$borderStyle,${String.format("%.1f", outline)},${String.format("%.1f", shadow)},2,40,40,$marginV,1")
+        sb.appendLine("Style: Title,$fontName,$titleSize,&H00FFFFFF,&H00FFE14D,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,6,0,8,50,50,${(height * 0.08).roundToInt()},1")
+        sb.appendLine()
+        sb.appendLine("[Events]")
+        sb.appendLine("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text")
+
+        // Optional persistent title or 2.6s hook line
+        val titleText = persistentTitle?.trim()?.take(90)?.takeIf { it.isNotEmpty() }
+        val hookText = hookLine?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+        if (titleText != null) {
+            sb.appendLine(
+                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(clipDurationSeconds)},Title,,0,0,0,,${escapeAss(titleText)}"
+            )
+        } else if (hookText != null) {
+            val hookEnd = minOf(2.6, clipDurationSeconds)
+            sb.appendLine(
+                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(hookEnd)},Title,,0,0,0,,${escapeAss(hookText)}"
+            )
+        }
+
+        // Group words into short punchy lines
+        val relativeWords = words.mapNotNull { w ->
+            val relStart = w.start - clipStartSeconds
+            val relEnd = w.end - clipStartSeconds
+            if (relEnd <= 0.0 || relStart >= clipDurationSeconds) return@mapNotNull null
+            TranscriptWord(
+                word = if (preset.upperCase) w.word.uppercase() else w.word,
+                start = relStart.coerceIn(0.0, clipDurationSeconds),
+                end = relEnd.coerceIn(relStart.coerceIn(0.0, clipDurationSeconds) + 0.05, clipDurationSeconds)
+            )
+        }
+
+        val groups = groupWords(relativeWords, preset.wordsPerLine, preset.maxChars)
+        for (group in groups) {
+            for (activeIdx in group.indices) {
+                val activeWord = group[activeIdx]
+                val nextStart = if (activeIdx + 1 < group.size) group[activeIdx + 1].start else activeWord.end
+                val endT = maxOf(activeWord.start + 0.08, nextStart).coerceAtMost(clipDurationSeconds)
+
+                val lineText = buildString {
+                    group.forEachIndexed { idx, w ->
+                        if (idx > 0) append(" ")
+                        val escaped = escapeAss(w.word)
+                        if (idx == activeIdx) {
+                            if (preset.popEffect) {
+                                append("{\\fscx112\\fscy112\\c$activeColor&}$escaped{\\fscx100\\fscy100\\c$primaryColor&}")
+                            } else {
+                                append("{\\c$activeColor&}$escaped{\\c$primaryColor&}")
+                            }
+                        } else {
+                            append(escaped)
+                        }
+                    }
+                }
+                sb.appendLine(
+                    "Dialogue: 0,${formatAssTime(activeWord.start)},${formatAssTime(endT)},Default,,0,0,0,,$lineText"
+                )
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun groupWords(
+        words: List<TranscriptWord>,
+        maxWords: Int,
+        maxChars: Int
+    ): List<List<TranscriptWord>> {
+        val groups = mutableListOf<List<TranscriptWord>>()
+        var current = mutableListOf<TranscriptWord>()
+        var charLen = 0
+        for (w in words) {
+            val projected = charLen + w.word.length + if (current.isEmpty()) 0 else 1
+            if (current.isNotEmpty() && (current.size >= maxWords || projected > maxChars)) {
+                groups.add(current)
+                current = mutableListOf()
+                charLen = 0
+            }
+            current.add(w)
+            charLen += w.word.length + if (current.size <= 1) 0 else 1
+        }
+        if (current.isNotEmpty()) groups.add(current)
+        return groups
+    }
+
+    private fun escapeAss(raw: String): String =
+        raw.replace("\\", "\\\\").replace("{", "(").replace("}", ")")
+}

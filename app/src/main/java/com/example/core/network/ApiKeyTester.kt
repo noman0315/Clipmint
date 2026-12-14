@@ -1,0 +1,130 @@
+package com.example.core.network
+
+import com.example.data.model.AiProvider
+import com.example.data.model.KeyTestResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * Tests user-supplied API keys directly against provider model listing endpoints
+ * and returns available model IDs. Never logs or prints API keys.
+ */
+object ApiKeyTester {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun testKey(
+        provider: AiProvider,
+        apiKey: String,
+        ollamaBaseUrl: String
+    ): KeyTestResult = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        if (provider.requiresKey && trimmedKey.isEmpty()) {
+            return@withContext KeyTestResult.Invalid("Enter an API key first.")
+        }
+
+        try {
+            val request = when (provider) {
+                AiProvider.GEMINI -> Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models?key=$trimmedKey")
+                    .get()
+                    .build()
+
+                AiProvider.GROQ -> Request.Builder()
+                    .url("https://api.groq.com/openai/v1/models")
+                    .header("Authorization", "Bearer $trimmedKey")
+                    .get()
+                    .build()
+
+                AiProvider.OPENROUTER -> Request.Builder()
+                    .url("https://openrouter.ai/api/v1/models")
+                    .header("Authorization", "Bearer $trimmedKey")
+                    .get()
+                    .build()
+
+                AiProvider.OPENAI -> Request.Builder()
+                    .url("https://api.openai.com/v1/models")
+                    .header("Authorization", "Bearer $trimmedKey")
+                    .get()
+                    .build()
+
+                AiProvider.ANTHROPIC -> Request.Builder()
+                    .url("https://api.anthropic.com/v1/models")
+                    .header("x-api-key", trimmedKey)
+                    .header("anthropic-version", "2023-06-01")
+                    .get()
+                    .build()
+
+                AiProvider.OLLAMA -> {
+                    val cleanBase = ollamaBaseUrl.trim().trimEnd('/')
+                    if (!cleanBase.startsWith("http://") && !cleanBase.startsWith("https://")) {
+                        return@withContext KeyTestResult.Invalid("Ollama URL must start with http:// or https://")
+                    }
+                    Request.Builder()
+                        .url("$cleanBase/api/tags")
+                        .get()
+                        .build()
+                }
+            }
+
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val hint = when (response.code) {
+                        401, 403 -> "Authentication rejected (HTTP ${response.code}). Check your key."
+                        429 -> "Rate limit or quota reached (HTTP 429)."
+                        else -> "Server returned HTTP ${response.code}."
+                    }
+                    return@withContext KeyTestResult.Invalid(hint)
+                }
+                val models = parseModels(provider, body)
+                val countLabel = if (models.isNotEmpty()) " (${models.size} models found)" else ""
+                KeyTestResult.Valid("${provider.displayName} connected$countLabel", models)
+            }
+        } catch (e: Exception) {
+            KeyTestResult.Invalid("Connection failed: ${e.message?.take(120) ?: "unknown error"}")
+        }
+    }
+
+    private fun parseModels(provider: AiProvider, body: String): List<String> = try {
+        val root = JSONObject(body)
+        when (provider) {
+            AiProvider.GEMINI -> {
+                val arr = root.optJSONArray("models") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val name = arr.optJSONObject(i)?.optString("name").orEmpty()
+                            .removePrefix("models/")
+                        if (name.contains("gemini")) add(name)
+                    }
+                }.take(40)
+            }
+            AiProvider.OLLAMA -> {
+                val arr = root.optJSONArray("models") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val name = arr.optJSONObject(i)?.optString("name").orEmpty()
+                        if (name.isNotBlank()) add(name)
+                    }
+                }
+            }
+            else -> {
+                val arr = root.optJSONArray("data") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optJSONObject(i)?.optString("id").orEmpty()
+                        if (id.isNotBlank()) add(id)
+                    }
+                }.sorted().take(60)
+            }
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+}

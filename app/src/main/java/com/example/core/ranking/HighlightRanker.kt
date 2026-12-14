@@ -1,0 +1,428 @@
+package com.example.core.ranking
+
+import com.example.core.media.TranscriptChunkResult
+import com.example.core.network.LlmClient
+import com.example.data.local.ClipEntity
+import com.example.data.model.AiProvider
+import com.example.data.model.AppSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import kotlin.math.max
+import kotlin.math.min
+
+data class RankedHighlight(
+    val rank: Int,
+    val title: String,
+    val startSeconds: Double,
+    val endSeconds: Double,
+    val finalScore: Int,
+    val hookScore: Int,
+    val momentScore: Int,
+    val lookScore: Int,
+    val energyScore: Int,
+    val paceScore: Int,
+    val chatScore: Int? = null,
+    val grade: String,
+    val reason: String,
+    val firstLine: String,
+    val onScreen: String
+)
+
+object HighlightRanker {
+    private const val HOOK_WEIGHT = 0.40
+    private const val MODEL_WEIGHT = 0.62
+    private const val SIGNAL_WEIGHT = 0.38
+    private const val OVERLAP_FRACTION_LIMIT = 0.25
+    private const val OVERLAP_SECONDS_LIMIT = 6.0
+
+    private val reactionKeywords = setOf(
+        "oh", "god", "whoa", "wow", "insane", "crazy", "wild", "secret", "mistake",
+        "never", "wrong", "wait", "laugh", "haha", "scared", "dead", "win", "clutch",
+        "shocking", "unbelievable", "stop", "listen", "truth", "hack", "tip", "finally"
+    )
+
+    fun gradeForScore(score: Int): String = when {
+        score >= 85 -> "Top pick"
+        score >= 70 -> "Strong"
+        score >= 55 -> "Worth a look"
+        else -> "Long shot"
+    }
+
+    suspend fun rankTranscript(
+        settings: AppSettings,
+        runDir: File,
+        runId: Long,
+        videoTitle: String,
+        transcript: TranscriptChunkResult,
+        userPrompt: String,
+        parsedOptions: ParsedPromptOptions,
+        explicitKind: String? = null,
+        onProgress: (String) -> Unit
+    ): Result<List<RankedHighlight>> = withContext(Dispatchers.IO) {
+        val totalDuration = transcript.segments.lastOrNull()?.end
+            ?: transcript.words.lastOrNull()?.end
+            ?: 0.0
+
+        // Exact range request skips LLM ranking completely
+        val exact = parsedOptions.exactRange
+        if (exact != null) {
+            val start = exact.startSeconds.coerceIn(0.0, max(0.0, totalDuration - 1.0))
+            val end = exact.endSeconds.coerceIn(start + 1.0, max(start + 1.0, totalDuration))
+            val single = RankedHighlight(
+                rank = 1,
+                title = "Exact cut ${PromptParser.formatSeconds(start)}–${PromptParser.formatSeconds(end)}",
+                startSeconds = start,
+                endSeconds = end,
+                finalScore = 100,
+                hookScore = 100,
+                momentScore = 100,
+                lookScore = 80,
+                energyScore = 80,
+                paceScore = 80,
+                grade = "Top pick",
+                reason = "Requested exact time range cut.",
+                firstLine = "",
+                onScreen = ""
+            )
+            saveHighlightsCheckpoint(File(runDir, "highlights.json"), listOf(single))
+            return@withContext Result.success(listOf(single))
+        }
+
+        if (transcript.text.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Transcript is empty."))
+        }
+
+        // 1. Detect content type & density unless user chose a kind
+        var contentType = explicitKind ?: parsedOptions.contentKind ?: "other"
+        var density = "medium"
+        if (contentType == "other" || contentType == "auto") {
+            onProgress("Detecting video type & pacing...")
+            val sampleText = buildSample(transcript)
+            val detectRes = LlmClient.generateText(
+                settings = settings,
+                systemPrompt = ClipMintPrompts.CONTENT_TYPE_PROMPT,
+                userPrompt = "Title: $videoTitle\n\nSamples:\n$sampleText",
+                temperature = 0.1
+            )
+            detectRes.onSuccess { resp ->
+                try {
+                    val obj = JSONObject(PromptParser.stripCodeFences(resp.text))
+                    contentType = obj.optString("content_type", "other").ifBlank { "other" }
+                    density = obj.optString("density", "medium").ifBlank { "medium" }
+                } catch (_: Exception) {
+                    // Keep defaults
+                }
+            }
+        }
+
+        // 2. Chunk transcript if > 30 minutes
+        val targetClipCount = parsedOptions.numClips ?: autoClipCount(totalDuration)
+        val rankingDir = File(runDir, "ranking").apply { mkdirs() }
+        val chunkSec = (settings.chunkMinutes.coerceIn(3, 60) * 60.0)
+        val overlapSec = settings.chunkOverlapSeconds.coerceIn(0, 180).toDouble()
+        val chunks = if (totalDuration > 1800.0) {
+            sliceTranscriptChunks(transcript, chunkSec, overlapSec)
+        } else {
+            listOf(0.0 to transcript.segments)
+        }
+
+        val maxParallel = if (settings.primaryProvider == AiProvider.OLLAMA) 1 else 3
+        val semaphore = Semaphore(maxParallel)
+        val perChunkCount = max(2, (targetClipCount.toDouble() / chunks.size).toInt() + 1)
+        val durationRule = if (parsedOptions.minClipSeconds != null && parsedOptions.maxClipSeconds != null) {
+            "Duration: target ${parsedOptions.minClipSeconds}-${parsedOptions.maxClipSeconds} seconds."
+        } else {
+            ClipMintPrompts.DEFAULT_DURATION_RULE
+        }
+
+        val systemPrompt = ClipMintPrompts.buildHighlightSystemPrompt(
+            contentType = contentType,
+            density = density,
+            numClipsInstruction = "Return up to $perChunkCount highlights from this transcript section.",
+            durationRule = durationRule,
+            userBrief = userPrompt
+        )
+
+        onProgress("Ranking ${chunks.size} transcript section(s) ($contentType)...")
+        val lastErrorRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+        val rawCandidates = coroutineScope {
+            chunks.mapIndexed { idx, (_, segs) ->
+                async {
+                    semaphore.withPermit {
+                        val cpFile = File(rankingDir, String.format("chunk_%03d.json", idx))
+                        if (cpFile.exists() && cpFile.length() > 10L) {
+                            return@withPermit parseHighlightsJson(cpFile.readText())
+                        }
+                        val formatted = segs.joinToString("\n") { s ->
+                            String.format("[%.1fs - %.1fs] %s", s.start, s.end, s.text.trim())
+                        }.take(24_000)
+
+                        val res = LlmClient.generateText(
+                            settings = settings,
+                            systemPrompt = systemPrompt,
+                            userPrompt = "Video title: $videoTitle\n\nTranscript:\n$formatted",
+                            temperature = 0.35
+                        )
+                        val jsonText = res.getOrElse { err ->
+                            lastErrorRef.compareAndSet(null, err.message ?: "LLM request failed")
+                            return@withPermit emptyList()
+                        }.text
+                        val cleaned = PromptParser.stripCodeFences(jsonText)
+                        val parsed = parseHighlightsJson(cleaned)
+                        if (parsed.isNotEmpty()) {
+                            cpFile.writeText(cleaned)
+                        } else {
+                            lastErrorRef.compareAndSet(
+                                null,
+                                if (transcript.words.size < 20) {
+                                    "Transcript only has ${transcript.words.size} word(s) — AI found no highlight to clip. Try a real speaking video or type an exact range like 'cut 0:00 to 0:10'."
+                                } else {
+                                    "AI returned empty or invalid JSON: ${cleaned.take(120)}"
+                                }
+                            )
+                        }
+                        parsed
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+
+        if (rawCandidates.isEmpty()) {
+            val detail = lastErrorRef.get()
+                ?: "AI did not return valid highlight candidates. Check your API key or model ID."
+            return@withContext Result.failure(IllegalStateException(detail))
+        }
+
+        // 3. Snap boundaries, compute measured signals, combine scores
+        val scored = rawCandidates.map { cand ->
+            val snappedStart = snapStartToWord(cand.firstLine, cand.startSeconds, transcript)
+            val snappedEnd = snapEndToSentence(cand.endSeconds, snappedStart, transcript, totalDuration)
+            val duration = (snappedEnd - snappedStart).coerceAtLeast(1.0)
+
+            val sliceWords = transcript.words.filter { it.start >= snappedStart && it.end <= snappedEnd }
+            val kwScore = keywordDensityScore(sliceWords.map { it.word })
+            val paceWps = sliceWords.size / duration
+            val paceScore = ((paceWps / 3.4) * 100.0).toInt().coerceIn(25, 100)
+            val silenceScore = silenceGapBeforePeakScore(snappedStart, transcript)
+            val energyScore = ((kwScore * 0.6) + (paceScore * 0.4)).toInt().coerceIn(0, 100)
+
+            val modelCombined = (cand.score * (1.0 - HOOK_WEIGHT)) + (cand.hookScore * HOOK_WEIGHT)
+            val signalScore = (kwScore * 0.45) + (paceScore * 0.35) + (silenceScore * 0.20)
+            val finalScore = ((modelCombined * MODEL_WEIGHT) + (signalScore * SIGNAL_WEIGHT))
+                .toInt().coerceIn(0, 100)
+
+            RankedHighlight(
+                rank = 0,
+                title = cand.title.ifBlank { "Highlight moment" },
+                startSeconds = snappedStart,
+                endSeconds = snappedEnd,
+                finalScore = finalScore,
+                hookScore = cand.hookScore.coerceIn(0, 100),
+                momentScore = cand.score.coerceIn(0, 100),
+                lookScore = if (cand.onScreen.isNotBlank()) 75 else 60,
+                energyScore = energyScore,
+                paceScore = paceScore,
+                grade = gradeForScore(finalScore),
+                reason = cand.reason.ifBlank { "Strong self-contained moment." },
+                firstLine = cand.firstLine,
+                onScreen = cand.onScreen
+            )
+        }.sortedByDescending { it.finalScore }
+
+        // 4. Deduplicate overlapping clips (>25% or >6s)
+        val deduped = deduplicate(scored)
+            .take(targetClipCount)
+            .mapIndexed { idx, h -> h.copy(rank = idx + 1) }
+
+        saveHighlightsCheckpoint(File(runDir, "highlights.json"), deduped)
+        Result.success(deduped)
+    }
+
+    fun toClipEntities(runId: Long, highlights: List<RankedHighlight>): List<ClipEntity> =
+        highlights.map { h ->
+            ClipEntity(
+                runId = runId,
+                rank = h.rank,
+                title = h.title,
+                filePath = "",
+                startSeconds = h.startSeconds,
+                endSeconds = h.endSeconds,
+                finalScore = h.finalScore,
+                hookScore = h.hookScore,
+                momentScore = h.momentScore,
+                lookScore = h.lookScore,
+                energyScore = h.energyScore,
+                paceScore = h.paceScore,
+                chatScore = h.chatScore,
+                reason = h.reason,
+                layout = "auto"
+            )
+        }
+
+    fun autoClipCount(durationSeconds: Double): Int {
+        val count = (durationSeconds / 240.0).toInt()
+        return count.coerceIn(3, 100)
+    }
+
+    fun snapStartToWord(
+        firstLine: String,
+        approxStart: Double,
+        transcript: TranscriptChunkResult
+    ): Double {
+        if (transcript.words.isEmpty()) return approxStart.coerceAtLeast(0.0)
+        val needle = firstLine.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }.take(3)
+        if (needle.isNotEmpty()) {
+            val matchIdx = transcript.words.indices.firstOrNull { idx ->
+                val w = transcript.words[idx]
+                kotlin.math.abs(w.start - approxStart) <= 8.0 &&
+                    w.word.lowercase().contains(needle.first())
+            }
+            if (matchIdx != null) {
+                return (transcript.words[matchIdx].start - 0.35).coerceAtLeast(0.0)
+            }
+        }
+        val nearest = transcript.words.minByOrNull { kotlin.math.abs(it.start - approxStart) }
+        return if (nearest != null && kotlin.math.abs(nearest.start - approxStart) <= 0.4) {
+            nearest.start
+        } else approxStart.coerceAtLeast(0.0)
+    }
+
+    fun snapEndToSentence(
+        approxEnd: Double,
+        startSeconds: Double,
+        transcript: TranscriptChunkResult,
+        maxDuration: Double
+    ): Double {
+        val clampedEnd = approxEnd.coerceIn(startSeconds + 4.0, max(startSeconds + 4.0, maxDuration))
+        val sentenceEnd = transcript.words
+            .filter { it.end >= clampedEnd - 1.5 && it.end <= clampedEnd + 2.5 }
+            .firstOrNull { it.word.endsWith(".") || it.word.endsWith("!") || it.word.endsWith("?") }
+        return (sentenceEnd?.end ?: clampedEnd).coerceAtMost(max(startSeconds + 4.0, maxDuration))
+    }
+
+    fun deduplicate(sorted: List<RankedHighlight>): List<RankedHighlight> {
+        val kept = mutableListOf<RankedHighlight>()
+        for (cand in sorted) {
+            val candDur = (cand.endSeconds - cand.startSeconds).coerceAtLeast(0.1)
+            val overlaps = kept.any { existing ->
+                val exDur = (existing.endSeconds - existing.startSeconds).coerceAtLeast(0.1)
+                val overlap = min(existing.endSeconds, cand.endSeconds) - max(existing.startSeconds, cand.startSeconds)
+                overlap > OVERLAP_SECONDS_LIMIT || (overlap > 0 && overlap / min(candDur, exDur) > OVERLAP_FRACTION_LIMIT)
+            }
+            if (!overlaps) kept.add(cand)
+        }
+        return kept
+    }
+
+    private fun keywordDensityScore(words: List<String>): Int {
+        if (words.isEmpty()) return 40
+        val hits = words.count { it.lowercase().trim(',', '.', '!', '?') in reactionKeywords }
+        return (35 + hits * 15).coerceIn(20, 100)
+    }
+
+    private fun silenceGapBeforePeakScore(startSeconds: Double, transcript: TranscriptChunkResult): Int {
+        val prevWord = transcript.words.lastOrNull { it.end <= startSeconds + 0.1 } ?: return 50
+        val gap = (startSeconds - prevWord.end).coerceAtLeast(0.0)
+        return when {
+            gap >= 0.8 -> 85
+            gap >= 0.4 -> 70
+            else -> 50
+        }
+    }
+
+    private fun buildSample(transcript: TranscriptChunkResult): String {
+        val segs = transcript.segments
+        if (segs.size <= 15) return segs.joinToString(" ") { it.text }.take(3500)
+        val start = segs.take(5).joinToString(" ") { it.text }
+        val midIdx = segs.size / 2
+        val middle = segs.subList(midIdx, min(midIdx + 5, segs.size)).joinToString(" ") { it.text }
+        val end = segs.takeLast(5).joinToString(" ") { it.text }
+        return "START: $start\n\nMIDDLE: $middle\n\nEND: $end".take(3500)
+    }
+
+    private fun sliceTranscriptChunks(
+        transcript: TranscriptChunkResult,
+        chunkSec: Double,
+        overlapSec: Double
+    ): List<Pair<Double, List<com.example.core.media.TranscriptSegment>>> {
+        val total = transcript.segments.lastOrNull()?.end ?: return emptyList()
+        val step = (chunkSec - overlapSec).coerceAtLeast(60.0)
+        val result = mutableListOf<Pair<Double, List<com.example.core.media.TranscriptSegment>>>()
+        var start = 0.0
+        while (start < total) {
+            val end = start + chunkSec
+            val segs = transcript.segments.filter { it.end >= start && it.start <= end }
+            if (segs.isNotEmpty()) result.add(start to segs)
+            start += step
+        }
+        return result
+    }
+
+    private data class RawCandidate(
+        val title: String,
+        val startSeconds: Double,
+        val endSeconds: Double,
+        val score: Int,
+        val hookScore: Int,
+        val firstLine: String,
+        val reason: String,
+        val onScreen: String
+    )
+
+    private fun parseHighlightsJson(cleanedJson: String): List<RawCandidate> = try {
+        val root = JSONObject(cleanedJson)
+        val arr = root.optJSONArray("highlights") ?: return emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    RawCandidate(
+                        title = o.optString("title", "Highlight"),
+                        startSeconds = o.optDouble("start_time", 0.0),
+                        endSeconds = o.optDouble("end_time", 25.0),
+                        score = o.optInt("score", 60),
+                        hookScore = o.optInt("hook_score", 60),
+                        firstLine = o.optString("first_line", ""),
+                        reason = o.optString("virality_reason", ""),
+                        onScreen = o.optString("on_screen", "")
+                    )
+                )
+            }
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun saveHighlightsCheckpoint(file: File, highlights: List<RankedHighlight>) {
+        val arr = JSONArray()
+        highlights.forEach { h ->
+            arr.put(
+                JSONObject()
+                    .put("rank", h.rank)
+                    .put("title", h.title)
+                    .put("start_seconds", h.startSeconds)
+                    .put("end_seconds", h.endSeconds)
+                    .put("final_score", h.finalScore)
+                    .put("hook_score", h.hookScore)
+                    .put("moment_score", h.momentScore)
+                    .put("look_score", h.lookScore)
+                    .put("energy_score", h.energyScore)
+                    .put("pace_score", h.paceScore)
+                    .put("grade", h.grade)
+                    .put("reason", h.reason)
+                    .put("first_line", h.firstLine)
+                    .put("on_screen", h.onScreen)
+            )
+        }
+        file.writeText(JSONObject().put("highlights", arr).toString())
+    }
+}

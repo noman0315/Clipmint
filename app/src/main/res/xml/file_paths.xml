@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path name="clipmint_runs" path="runs/" />
+    <external-files-path name="clipmint_sources" path="sources/" />
+    <files-path name="internal_runs" path="runs/" />
+    <cache-path name="clipmint_cache" path="." />
+</paths>

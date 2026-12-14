@@ -1,0 +1,396 @@
+package com.example.core.media
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import com.example.data.local.ClipRunDao
+import com.example.data.local.ClipRunEntity
+import com.example.data.model.AiProvider
+import com.example.data.model.AppSettings
+import com.example.data.model.PipelineProgressUi
+import com.example.data.model.SpokenLanguage
+import com.example.data.model.TranscriptJsonCodec
+import com.example.data.model.TranscriptionEngine
+import com.example.data.model.VideoQuality
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Executes Phase 2 pipeline stages (Fetching -> Extracting Audio -> Transcribing)
+ * with full disk + Room checkpoints so runs survive pauses, stops, and process death.
+ */
+object Phase2PipelineRunner {
+
+    fun isMeteredNetwork(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    fun getRunDir(context: Context, runId: Long): File {
+        val base = context.getExternalFilesDir("runs") ?: File(context.filesDir, "runs")
+        return File(base, "run_$runId").apply { mkdirs() }
+    }
+
+    fun saveRunMeta(
+        runDir: File,
+        sourceInput: String,
+        isLocalUri: Boolean,
+        quality: VideoQuality,
+        language: SpokenLanguage
+    ) {
+        val json = JSONObject()
+            .put("source", sourceInput)
+            .put("isLocal", isLocalUri)
+            .put("quality", quality.id)
+            .put("language", language.code)
+        File(runDir, "meta.json").writeText(json.toString())
+    }
+
+    suspend fun run(
+        context: Context,
+        runDao: ClipRunDao,
+        runId: Long,
+        sourceInput: String,
+        isLocalUri: Boolean,
+        quality: VideoQuality,
+        language: SpokenLanguage,
+        settings: AppSettings,
+        isStopped: () -> Boolean,
+        onUiUpdate: (PipelineProgressUi) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        val startTimeMs = System.currentTimeMillis()
+        val runDir = getRunDir(context, runId)
+        val chunksDir = File(runDir, "chunks").apply { mkdirs() }
+        val processId = "run_$runId"
+        val logs = mutableListOf<String>()
+
+        var currentTitle = "Processing video"
+        var sourcePath: String? = null
+        var liveChatPath: String? = null
+
+        fun elapsedSec(): Long = ((System.currentTimeMillis() - startTimeMs) / 1000L).coerceAtLeast(0L)
+
+        fun log(msg: String) {
+            logs.add(msg)
+            if (logs.size > 120) logs.removeAt(0)
+        }
+
+        suspend fun emit(
+            stage: String,
+            percent: Int,
+            message: String,
+            speed: String = "",
+            error: String? = null,
+            needsKey: AiProvider? = null,
+            needsYouTubeSignIn: Boolean = false,
+            completedChunks: Int = 0,
+            totalChunks: Int = 0,
+            transcriptPreview: String = "",
+            transcriptWords: Int = 0,
+            transcriptLang: String = "",
+            transcriptPath: String? = null,
+            isActive: Boolean = true
+        ) {
+            val safePct = percent.coerceIn(0, 100)
+            onUiUpdate(
+                PipelineProgressUi(
+                    runId = runId,
+                    title = currentTitle,
+                    stage = stage,
+                    percent = safePct,
+                    speedLabel = speed,
+                    elapsedSeconds = elapsedSec(),
+                    message = message,
+                    errorMessage = error,
+                    needsNewKeyForProvider = needsKey,
+                    needsYouTubeSignIn = needsYouTubeSignIn,
+                    logs = logs.toList(),
+                    transcriptPreview = transcriptPreview,
+                    transcriptWordCount = transcriptWords,
+                    transcriptLanguage = transcriptLang,
+                    transcriptPath = transcriptPath,
+                    sourcePath = sourcePath,
+                    liveChatPath = liveChatPath,
+                    completedChunks = completedChunks,
+                    totalChunks = totalChunks,
+                    isActive = isActive
+                )
+            )
+            runDao.upsertRun(
+                ClipRunEntity(
+                    id = runId,
+                    title = currentTitle,
+                    sourceUri = sourceInput,
+                    sourceIsUrl = !isLocalUri,
+                    status = stage,
+                    progressPercent = safePct,
+                    stageMessage = message,
+                    updatedAtMillis = System.currentTimeMillis(),
+                    profileId = settings.activeProfileId
+                )
+            )
+            if (isActive) {
+                PipelineForegroundService.update(context, currentTitle, message, safePct)
+            }
+        }
+
+        saveRunMeta(runDir, sourceInput, isLocalUri, quality, language)
+        PipelineForegroundService.start(context, currentTitle, "Starting...")
+
+        try {
+            // 1. FETCHING
+            log("Stage 1: Fetching source")
+            emit("fetching", 5, if (isLocalUri) "Importing local video..." else "Downloading from YouTube...")
+
+            val downloadResult = if (isLocalUri) {
+                SourceDownloader.copyLocalVideo(
+                    context = context,
+                    uri = Uri.parse(sourceInput),
+                    outputDir = runDir,
+                    onLog = { log(it) }
+                )
+            } else {
+                SourceDownloader.downloadVideo(
+                    context = context,
+                    url = sourceInput,
+                    quality = quality,
+                    outputDir = runDir,
+                    processId = processId,
+                    onLog = { log(it) },
+                    onProgress = { pct, etaSec, line ->
+                        val mappedPct = 5 + (pct * 0.35).toInt()
+                        val etaText = if (etaSec > 0) "ETA ${etaSec}s" else ""
+                        if (line.contains("MiB/s") || line.contains("KiB/s")) {
+                            val speedMatch = Regex("""\d+(?:\.\d+)?[KM]iB/s""").find(line)?.value.orEmpty()
+                            val combined = listOf(speedMatch, etaText).filter { it.isNotBlank() }.joinToString(" • ")
+                            onUiUpdate(
+                                PipelineProgressUi(
+                                    runId = runId,
+                                    title = currentTitle,
+                                    stage = "fetching",
+                                    percent = mappedPct,
+                                    speedLabel = combined,
+                                    elapsedSeconds = elapsedSec(),
+                                    message = "Downloading ($pct%)...",
+                                    logs = logs.toList(),
+                                    isActive = true
+                                )
+                            )
+                        }
+                    }
+                )
+            }
+
+            if (isStopped()) throw CancellationException("Stopped by user.")
+
+            val downloaded = downloadResult.getOrElse { err ->
+                val msg = err.message.orEmpty()
+                val needsYtAuth = msg.contains("sign-in", ignoreCase = true) ||
+                    msg.contains("bot check", ignoreCase = true) ||
+                    msg.contains("cookies", ignoreCase = true)
+                log("Fetch failed: $msg")
+                emit(
+                    stage = "failed",
+                    percent = 10,
+                    message = "Download failed",
+                    error = msg,
+                    needsYouTubeSignIn = needsYtAuth,
+                    isActive = false
+                )
+                PipelineForegroundService.finish(context, "ClipMint failed", msg.ifBlank { "Download failed" })
+                return@withContext
+            }
+
+            currentTitle = downloaded.title
+            sourcePath = downloaded.videoFile.absolutePath
+            liveChatPath = downloaded.liveChatFile?.absolutePath
+            if (liveChatPath != null) log("Live chat replay saved.")
+
+            // 2. EXTRACTING AUDIO
+            val audioFile = File(runDir, "audio.flac")
+            log("Stage 2: Extracting audio")
+            emit("extracting_audio", 42, "Extracting mono 16 kHz FLAC audio...")
+
+            val audioRes = AudioProcessor.extractAudioFlac(
+                context = context,
+                videoFile = downloaded.videoFile,
+                outputAudioFile = audioFile,
+                processId = "${processId}_audio",
+                onProgress = { pct ->
+                    val mapped = 42 + (pct * 0.13).toInt()
+                    onUiUpdate(
+                        PipelineProgressUi(
+                            runId = runId,
+                            title = currentTitle,
+                            stage = "extracting_audio",
+                            percent = mapped,
+                            elapsedSeconds = elapsedSec(),
+                            message = "Extracting audio ($pct%)...",
+                            logs = logs.toList(),
+                            sourcePath = sourcePath,
+                            liveChatPath = liveChatPath,
+                            isActive = true
+                        )
+                    )
+                },
+                onLog = { log(it) }
+            )
+
+            if (isStopped()) throw CancellationException("Stopped by user.")
+
+            audioRes.getOrElse { err ->
+                log("Audio extraction failed: ${err.message}")
+                emit("failed", 45, "Audio extraction failed", error = err.message, isActive = false)
+                PipelineForegroundService.finish(context, "ClipMint failed", err.message ?: "Audio error")
+                return@withContext
+            }
+
+            // 3. CHUNK & TRANSCRIBE (resumable per chunk!)
+            val chunkSeconds = if (settings.transcriptionEngine == TranscriptionEngine.GEMINI_AUDIO) 240.0 else 600.0
+            val chunksRes = AudioProcessor.splitIntoChunks(
+                context = context,
+                audioFile = audioFile,
+                chunksDir = chunksDir,
+                chunkSeconds = chunkSeconds,
+                overlapSeconds = 4.0,
+                processId = "${processId}_split",
+                onLog = { log(it) }
+            )
+            val chunks = chunksRes.getOrElse { err ->
+                log("Chunking failed: ${err.message}")
+                emit("failed", 55, "Audio chunking failed", error = err.message, isActive = false)
+                PipelineForegroundService.finish(context, "ClipMint failed", err.message ?: "Chunk error")
+                return@withContext
+            }
+
+            log("Transcribing ${chunks.size} chunk(s) with ${settings.transcriptionEngine.label}")
+            val completedChunkResults = mutableListOf<TranscriptChunkResult>()
+
+            for ((idx, chunk) in chunks.withIndex()) {
+                if (isStopped()) throw CancellationException("Stopped by user.")
+                val savedJson = File(chunksDir, String.format("chunk_%03d.json", chunk.index))
+                if (savedJson.exists() && savedJson.length() > 10L) {
+                    log("Reusing saved transcript chunk ${idx + 1}/${chunks.size}")
+                    completedChunkResults.add(TranscriptJsonCodec.fromJson(savedJson.readText()))
+                    val pct = 58 + (((idx + 1).toDouble() / chunks.size) * 40).toInt()
+                    emit("transcribing", pct, "Resumed chunk ${idx + 1}/${chunks.size}", completedChunks = idx + 1, totalChunks = chunks.size)
+                    continue
+                }
+
+                val pctStart = 58 + ((idx.toDouble() / chunks.size) * 40).toInt()
+                emit(
+                    "transcribing",
+                    pctStart,
+                    "Transcribing chunk ${idx + 1}/${chunks.size}...",
+                    completedChunks = idx,
+                    totalChunks = chunks.size
+                )
+
+                val result = when (settings.transcriptionEngine) {
+                    TranscriptionEngine.GROQ_WHISPER -> WhisperTranscriber.transcribeChunk(
+                        apiKey = settings.effectiveGroqKey(),
+                        audioFile = chunk.file,
+                        languageCode = language.code,
+                        offsetSeconds = chunk.startSeconds
+                    )
+                    TranscriptionEngine.GEMINI_AUDIO -> GeminiAudioTranscriber.transcribeChunk(
+                        apiKey = settings.apiKeys[AiProvider.GEMINI].orEmpty(),
+                        modelId = settings.modelFor(AiProvider.GEMINI),
+                        audioFile = chunk.file,
+                        languageCode = language.code,
+                        offsetSeconds = chunk.startSeconds
+                    )
+                }
+
+                val chunkTranscript = result.getOrElse { err ->
+                    val msg = err.message ?: "Transcription failed."
+                    val needsProvider = when {
+                        msg.contains("401") || msg.contains("403") || msg.contains("429") || msg.contains("key is required", true) ->
+                            if (settings.transcriptionEngine == TranscriptionEngine.GROQ_WHISPER) AiProvider.GROQ else AiProvider.GEMINI
+                        else -> null
+                    }
+                    log("Chunk ${idx + 1} failed: $msg")
+                    emit(
+                        stage = "failed",
+                        percent = pctStart,
+                        message = "Transcription failed on chunk ${idx + 1}/${chunks.size}",
+                        error = msg,
+                        needsKey = needsProvider,
+                        completedChunks = idx,
+                        totalChunks = chunks.size,
+                        isActive = false
+                    )
+                    PipelineForegroundService.finish(context, "ClipMint failed", msg)
+                    return@withContext
+                }
+
+                savedJson.writeText(TranscriptJsonCodec.toJson(chunkTranscript))
+                completedChunkResults.add(chunkTranscript)
+                log("Saved chunk ${idx + 1}/${chunks.size} (${chunkTranscript.words.size} words)")
+            }
+
+            val merged = WhisperTranscriber.mergeChunks(completedChunkResults)
+            if (merged.text.isBlank()) {
+                log("Warning: No speech found in audio.")
+                emit(
+                    stage = "failed",
+                    percent = 100,
+                    message = "No speech detected in this video.",
+                    error = "Try a different spoken language or verify the video has audible speech.",
+                    completedChunks = chunks.size,
+                    totalChunks = chunks.size,
+                    isActive = false
+                )
+                PipelineForegroundService.finish(context, "ClipMint", "No speech detected.")
+                return@withContext
+            }
+
+            val finalTranscriptFile = File(runDir, "transcript.json")
+            finalTranscriptFile.writeText(TranscriptJsonCodec.toJson(merged))
+            log("Transcript complete: ${merged.words.size} words, lang=${merged.language}")
+
+            emit(
+                stage = "done",
+                percent = 100,
+                message = "Ready for ranking (${merged.words.size} words transcribed)",
+                completedChunks = chunks.size,
+                totalChunks = chunks.size,
+                transcriptPreview = merged.text.take(600),
+                transcriptWords = merged.words.size,
+                transcriptLang = merged.language,
+                transcriptPath = finalTranscriptFile.absolutePath,
+                isActive = false
+            )
+            PipelineForegroundService.finish(
+                context,
+                "ClipMint transcript ready",
+                "$currentTitle (${merged.words.size} words)"
+            )
+        } catch (_: CancellationException) {
+            log("Run paused/stopped. Completed checkpoints were kept.")
+            emit(
+                stage = "stopped",
+                percent = 0,
+                message = "Stopped. Resume anytime without repeating completed chunks.",
+                isActive = false
+            )
+            PipelineForegroundService.stop(context)
+        } catch (e: Exception) {
+            log("Unexpected error: ${e.message}")
+            emit(
+                stage = "failed",
+                percent = 0,
+                message = "Pipeline error",
+                error = e.message ?: "Unknown error",
+                isActive = false
+            )
+            PipelineForegroundService.finish(context, "ClipMint failed", e.message ?: "Pipeline error")
+        }
+    }
+}

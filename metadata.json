@@ -1,0 +1,6 @@
+{
+  "name": "ClipMint",
+  "description": "Turn long videos into ranked short clips with burned-in captions and upload-ready titles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
