@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -64,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,10 +76,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.media.SourceDownloader
+import com.example.core.render.MediaLibraryManager
 import com.example.data.local.ClipRunEntity
 import com.example.data.model.AiProvider
 import com.example.data.model.AppSettings
 import com.example.data.model.ChannelVideoItem
+import com.example.data.model.ClipEditOptions
 import com.example.data.model.PipelineProgressUi
 import com.example.data.model.SelfTestReport
 import com.example.data.model.SpokenLanguage
@@ -125,8 +132,9 @@ fun CreateScreen(
         promptText: String,
         explicitKind: String?,
         aspectRatio: String,
-        defaultClipCount: Int
-    ) -> Unit = { _, _, _, _, _, _, _, _ -> }
+        defaultClipCount: Int,
+        defaultEditOptions: ClipEditOptions
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> }
 ) {
     var urlInput by remember { mutableStateOf("") }
     var selectedLocalUri by remember { mutableStateOf<Uri?>(null) }
@@ -142,6 +150,12 @@ fun CreateScreen(
     var selectedKind by remember { mutableStateOf<String?>(null) }
     var selectedAspectRatio by remember { mutableStateOf("9:16") }
     var selectedClipCount by remember { mutableStateOf(5) }
+    var captionPreset by remember { mutableStateOf("bold") }
+    var captionFont by remember { mutableStateOf("") }
+    var spokenWordColor by remember { mutableStateOf("") }
+    var otherWordsColor by remember { mutableStateOf("") }
+    var captionPlacementLabel by remember { mutableStateOf("Bottom") }
+    var captionSize by remember { mutableStateOf("m") }
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
@@ -830,6 +844,165 @@ fun CreateScreen(
             }
         }
 
+        // 4. Edit Card (applied to every clip after it is cut)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Edit", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Applied to every clip",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Text(
+                    "Captions. Burned in, the spoken word lit up",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(
+                        listOf(
+                            "off" to "Off",
+                            "bold" to "BOLD",
+                            "punch" to "PUNCH",
+                            "clean" to "Clean",
+                            "comic" to "COMIC"
+                        )
+                    ) { (id, label) ->
+                        FilterChip(
+                            selected = captionPreset == id,
+                            onClick = { captionPreset = id },
+                            label = { Text(label, fontWeight = if (id == "bold" || id == "punch") FontWeight.Black else FontWeight.Medium) },
+                            modifier = Modifier.testTag("create_caption_preset_$id")
+                        )
+                    }
+                }
+
+                Text("Font", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        FilterChip(
+                            selected = captionFont.isBlank(),
+                            onClick = { captionFont = "" },
+                            label = { Text("Style's own") }
+                        )
+                    }
+                    items(MediaLibraryManager.BUILT_IN_FONTS) { font ->
+                        FilterChip(
+                            selected = captionFont == font,
+                            onClick = { captionFont = font },
+                            label = { Text(font) }
+                        )
+                    }
+                }
+
+                // Spoken word color dots
+                Text("Spoken word", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        FilterChip(
+                            selected = spokenWordColor.isBlank(),
+                            onClick = { spokenWordColor = "" },
+                            label = { Text("Style") }
+                        )
+                    }
+                    items(MediaLibraryManager.SPOKEN_WORD_COLORS) { (hex, _) ->
+                        CreateColorDot(
+                            hex = hex,
+                            selected = spokenWordColor.equals(hex, ignoreCase = true),
+                            onClick = { spokenWordColor = hex }
+                        )
+                    }
+                }
+
+                // Other words color dots
+                Text("Other words", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        FilterChip(
+                            selected = otherWordsColor.isBlank(),
+                            onClick = { otherWordsColor = "" },
+                            label = { Text("Style") }
+                        )
+                    }
+                    items(MediaLibraryManager.OTHER_WORD_COLORS) { (hex, _) ->
+                        CreateColorDot(
+                            hex = hex,
+                            selected = otherWordsColor.equals(hex, ignoreCase = true),
+                            onClick = { otherWordsColor = hex }
+                        )
+                    }
+                }
+
+                // Placement: Auto / Top / Middle / Bottom
+                Text("Placement", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("Auto", "Top", "Middle", "Bottom")) { label ->
+                        FilterChip(
+                            selected = captionPlacementLabel == label,
+                            onClick = { captionPlacementLabel = label },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("create_placement_${label.lowercase()}")
+                        )
+                    }
+                }
+
+                // Size: Small / Medium / Large / Huge
+                Text("Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("s" to "Small", "m" to "Medium", "l" to "Large", "xl" to "Huge")) { (id, label) ->
+                        FilterChip(
+                            selected = captionSize == id,
+                            onClick = { captionSize = id },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("create_size_$id")
+                        )
+                    }
+                }
+            }
+        }
+
+        val currentPlacementValue = when (captionPlacementLabel) {
+            "Top" -> ClipEditOptions.PLACEMENT_TOP
+            "Middle" -> ClipEditOptions.PLACEMENT_MIDDLE
+            "Auto" -> 0.72
+            else -> ClipEditOptions.PLACEMENT_BOTTOM
+        }
+        val currentDefaultLook = ClipEditOptions(
+            captionPreset = captionPreset,
+            captionFont = captionFont,
+            spokenWordColor = spokenWordColor,
+            otherWordsColor = otherWordsColor,
+            captionPlacement = currentPlacementValue,
+            captionSize = captionSize,
+            aspectRatio = selectedAspectRatio,
+            cutPauses = true,
+            punchIns = true,
+            showEmojis = true,
+            addSfx = true,
+            useCustomSfxAuto = true,
+            musicLevel = "medium"
+        )
+
         // One-Click Generate Shorts Button (fetch -> transcribe -> rank -> auto-edit & render)
         Button(
             onClick = {
@@ -843,7 +1016,8 @@ fun CreateScreen(
                         promptText,
                         selectedKind,
                         selectedAspectRatio,
-                        selectedClipCount
+                        selectedClipCount,
+                        currentDefaultLook
                     )
                 } else if (onIsMeteredNetwork()) {
                     showMeteredDialog = true
@@ -856,7 +1030,8 @@ fun CreateScreen(
                         promptText,
                         selectedKind,
                         selectedAspectRatio,
-                        selectedClipCount
+                        selectedClipCount,
+                        currentDefaultLook
                     )
                 }
             },
@@ -932,4 +1107,33 @@ fun CreateScreen(
         }
         Spacer(Modifier.height(8.dp))
     }
+}
+
+@Composable
+private fun CreateColorDot(
+    hex: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val swatch = remember(hex) {
+        try {
+            Color(android.graphics.Color.parseColor("#$hex"))
+        } catch (_: Exception) {
+            Color.White
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .border(
+                width = if (selected) 3.dp else 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape = CircleShape
+            )
+            .padding(3.dp)
+            .clip(CircleShape)
+            .background(swatch)
+            .clickable(onClick = onClick)
+    )
 }

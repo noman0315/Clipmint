@@ -88,6 +88,7 @@ fun SettingsScreen(
     onSetPrimaryProvider: (AiProvider) -> Unit,
     onSaveApiKey: (AiProvider, String) -> Unit,
     onSaveSpareGeminiKeys: (String) -> Unit,
+    onSaveSpareGroqKeys: (String) -> Unit = {},
     onSavePexelsKey: (String) -> Unit,
     onSavePixabayKey: (String) -> Unit,
     onSaveModelId: (AiProvider, String) -> Unit,
@@ -117,6 +118,7 @@ fun SettingsScreen(
     }
     var showKey by remember { mutableStateOf(false) }
     var spareGeminiDraft by remember(settings.spareGeminiKeys) { mutableStateOf(settings.spareGeminiKeys) }
+    var spareGroqDraft by remember(settings.spareGroqKeys) { mutableStateOf(settings.spareGroqKeys) }
     var ollamaDraft by remember(settings.ollamaBaseUrl) { mutableStateOf(settings.ollamaBaseUrl) }
     var pexelsDraft by remember(settings.pexelsKey) { mutableStateOf(settings.pexelsKey) }
     var pixabayDraft by remember(settings.pixabayKey) { mutableStateOf(settings.pixabayKey) }
@@ -417,10 +419,37 @@ fun SettingsScreen(
                         label = { Text("Spare Gemini keys (one per line)") },
                         minLines = 2,
                         maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_spare_gemini_keys_input")
                     )
-                    TextButton(onClick = { onSaveSpareGeminiKeys(spareGeminiDraft) }) {
-                        Text("Save spare keys")
+                    TextButton(
+                        onClick = { onSaveSpareGeminiKeys(spareGeminiDraft) },
+                        modifier = Modifier.testTag("settings_save_spare_gemini_keys_button")
+                    ) {
+                        Text("Save spare Gemini keys")
+                    }
+                }
+
+                if (editingProvider == AiProvider.GROQ) {
+                    OutlinedTextField(
+                        value = spareGroqDraft,
+                        onValueChange = { spareGroqDraft = it },
+                        label = { Text("Spare Groq Whisper keys (one per line)") },
+                        supportingText = {
+                            Text("Auto-rotates on rate limit, then falls back to your Gemini keys (primary + spare).")
+                        },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_spare_groq_keys_input")
+                    )
+                    TextButton(
+                        onClick = { onSaveSpareGroqKeys(spareGroqDraft) },
+                        modifier = Modifier.testTag("settings_save_spare_groq_keys_button")
+                    ) {
+                        Text("Save spare Groq keys")
                     }
                 }
 

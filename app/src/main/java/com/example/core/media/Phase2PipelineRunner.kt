@@ -251,8 +251,8 @@ object Phase2PipelineRunner {
                 return@withContext
             }
 
-            // 3. CHUNK & TRANSCRIBE (resumable per chunk!)
-            val chunkSeconds = if (settings.transcriptionEngine == TranscriptionEngine.GEMINI_AUDIO) 240.0 else 600.0
+            // 3. CHUNK & TRANSCRIBE (smaller 3-min chunks for fast mobile uploads & progress!)
+            val chunkSeconds = 180.0
             val chunksRes = AudioProcessor.splitIntoChunks(
                 context = context,
                 audioFile = audioFile,
@@ -292,20 +292,100 @@ object Phase2PipelineRunner {
                     totalChunks = chunks.size
                 )
 
+                fun postChunkStatus(statusMsg: String) {
+                    log(statusMsg)
+                    onUiUpdate(
+                        PipelineProgressUi(
+                            runId = runId,
+                            title = currentTitle,
+                            stage = "transcribing",
+                            percent = pctStart,
+                            elapsedSeconds = elapsedSec(),
+                            message = "Chunk ${idx + 1}/${chunks.size}: $statusMsg",
+                            logs = logs.toList(),
+                            sourcePath = sourcePath,
+                            liveChatPath = liveChatPath,
+                            completedChunks = idx,
+                            totalChunks = chunks.size,
+                            isActive = true
+                        )
+                    )
+                }
+
+                suspend fun tryGeminiKeys(geminiKeys: List<String>, fallbackReason: String? = null): Result<TranscriptChunkResult> {
+                    if (geminiKeys.isEmpty()) {
+                        return Result.failure(IllegalStateException("No Gemini API key configured."))
+                    }
+                    var lastErr: Throwable? = null
+                    for ((gIdx, gKey) in geminiKeys.withIndex()) {
+                        if (isStopped()) throw CancellationException("Stopped by user.")
+                        val prefix = if (fallbackReason != null) "$fallbackReason — " else ""
+                        postChunkStatus("${prefix}Using Gemini Audio (key #${gIdx + 1}/${geminiKeys.size})...")
+                        val res = GeminiAudioTranscriber.transcribeChunk(
+                            apiKey = gKey,
+                            modelId = settings.modelFor(AiProvider.GEMINI),
+                            audioFile = chunk.file,
+                            languageCode = language.code,
+                            offsetSeconds = chunk.startSeconds
+                        )
+                        if (res.isSuccess) return res
+                        lastErr = res.exceptionOrNull()
+                        log("Gemini Audio key #${gIdx + 1} failed: ${lastErr?.message}")
+                        if (gIdx < geminiKeys.lastIndex) {
+                            postChunkStatus("Gemini key #${gIdx + 1} failed — trying spare Gemini key #${gIdx + 2}...")
+                        }
+                    }
+                    return Result.failure(lastErr ?: IllegalStateException("All Gemini keys failed."))
+                }
+
                 val result = when (settings.transcriptionEngine) {
-                    TranscriptionEngine.GROQ_WHISPER -> WhisperTranscriber.transcribeChunk(
-                        apiKey = settings.effectiveGroqKey(),
-                        audioFile = chunk.file,
-                        languageCode = language.code,
-                        offsetSeconds = chunk.startSeconds
-                    )
-                    TranscriptionEngine.GEMINI_AUDIO -> GeminiAudioTranscriber.transcribeChunk(
-                        apiKey = settings.apiKeys[AiProvider.GEMINI].orEmpty(),
-                        modelId = settings.modelFor(AiProvider.GEMINI),
-                        audioFile = chunk.file,
-                        languageCode = language.code,
-                        offsetSeconds = chunk.startSeconds
-                    )
+                    TranscriptionEngine.GROQ_WHISPER -> {
+                        val groqKeys = settings.allGroqKeys()
+                        val geminiKeys = settings.allGeminiKeys()
+                        var groqResult: Result<TranscriptChunkResult>? = null
+                        var lastGroqErr: Throwable? = null
+
+                        if (groqKeys.isEmpty()) {
+                            lastGroqErr = IllegalStateException("No Groq API key configured.")
+                        } else {
+                            for ((kIdx, gKey) in groqKeys.withIndex()) {
+                                if (isStopped()) throw CancellationException("Stopped by user.")
+                                if (groqKeys.size > 1) {
+                                    postChunkStatus("Groq Whisper key #${kIdx + 1}/${groqKeys.size}...")
+                                }
+                                val res = WhisperTranscriber.transcribeChunk(
+                                    apiKey = gKey,
+                                    audioFile = chunk.file,
+                                    languageCode = language.code,
+                                    offsetSeconds = chunk.startSeconds,
+                                    onStatus = { statusMsg -> postChunkStatus(statusMsg) }
+                                )
+                                if (res.isSuccess) {
+                                    groqResult = res
+                                    break
+                                }
+                                lastGroqErr = res.exceptionOrNull()
+                                log("Groq key #${kIdx + 1} failed: ${lastGroqErr?.message}")
+                                if (kIdx < groqKeys.lastIndex) {
+                                    postChunkStatus("Groq key #${kIdx + 1} failed — trying spare Groq key #${kIdx + 2}...")
+                                }
+                            }
+                        }
+
+                        if (groqResult != null) {
+                            groqResult
+                        } else if (geminiKeys.isNotEmpty()) {
+                            tryGeminiKeys(
+                                geminiKeys = geminiKeys,
+                                fallbackReason = "All Groq keys limited"
+                            )
+                        } else {
+                            Result.failure(lastGroqErr ?: IllegalStateException("Transcription failed."))
+                        }
+                    }
+                    TranscriptionEngine.GEMINI_AUDIO -> {
+                        tryGeminiKeys(settings.allGeminiKeys())
+                    }
                 }
 
                 val chunkTranscript = result.getOrElse { err ->

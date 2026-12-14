@@ -253,7 +253,7 @@ class MainActivity : ComponentActivity() {
                                                 restoreState = true
                                             }
                                         },
-                                        onGenerateShorts = { src, isLocal, quality, lang, prompt, kind, ratio, count ->
+                                        onGenerateShorts = { src, isLocal, quality, lang, prompt, kind, ratio, count, defaultLook ->
                                             viewModel.generateShortsEndToEnd(
                                                 sourceInput = src,
                                                 isLocalUri = isLocal,
@@ -262,7 +262,8 @@ class MainActivity : ComponentActivity() {
                                                 promptText = prompt,
                                                 explicitKind = kind,
                                                 aspectRatio = ratio,
-                                                defaultClipCount = count
+                                                defaultClipCount = count,
+                                                defaultEditOptions = defaultLook
                                             ) {
                                                 navController.navigate(Routes.CLIPS) {
                                                     popUpTo(navController.graph.findStartDestination().id) {
@@ -338,6 +339,7 @@ class MainActivity : ComponentActivity() {
                                         onSetPrimaryProvider = viewModel::setPrimaryProvider,
                                         onSaveApiKey = viewModel::saveApiKey,
                                         onSaveSpareGeminiKeys = viewModel::saveSpareGeminiKeys,
+                                        onSaveSpareGroqKeys = viewModel::saveSpareGroqKeys,
                                         onSavePexelsKey = viewModel::savePexelsKey,
                                         onSavePixabayKey = viewModel::savePixabayKey,
                                         onSaveModelId = viewModel::saveModelId,

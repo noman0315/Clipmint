@@ -86,12 +86,10 @@ object LlmClient {
         for (provider in order) {
             when (provider) {
                 AiProvider.GEMINI -> {
-                    val primary = settings.apiKeys[AiProvider.GEMINI].orEmpty().trim()
-                    if (primary.isNotEmpty()) targets.add(provider to primary)
-                    settings.spareGeminiKeys.lineSequence()
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() && it != primary }
-                        .forEach { spare -> targets.add(provider to spare) }
+                    settings.allGeminiKeys().forEach { key -> targets.add(provider to key) }
+                }
+                AiProvider.GROQ -> {
+                    settings.allGroqKeys().forEach { key -> targets.add(provider to key) }
                 }
                 AiProvider.OLLAMA -> {
                     if (settings.ollamaBaseUrl.isNotBlank() && settings.primaryProvider == AiProvider.OLLAMA) {

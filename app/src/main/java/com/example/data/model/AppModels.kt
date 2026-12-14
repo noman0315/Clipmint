@@ -166,6 +166,7 @@ data class AppSettings(
     val modelIds: Map<AiProvider, String> = AiProvider.entries.associateWith { it.defaultModel },
     val apiKeys: Map<AiProvider, String> = emptyMap(),
     val spareGeminiKeys: String = "",
+    val spareGroqKeys: String = "",
     val pexelsKey: String = "",
     val pixabayKey: String = "",
     val ollamaBaseUrl: String = "http://192.168.1.100:11434",
@@ -185,6 +186,20 @@ data class AppSettings(
     }
 
     fun effectiveGroqKey(): String = apiKeys[AiProvider.GROQ].orEmpty()
+
+    fun allGroqKeys(): List<String> = buildList {
+        apiKeys[AiProvider.GROQ]?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        spareGroqKeys.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+            if (it !in this) add(it)
+        }
+    }
+
+    fun allGeminiKeys(): List<String> = buildList {
+        apiKeys[AiProvider.GEMINI]?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        spareGeminiKeys.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+            if (it !in this) add(it)
+        }
+    }
 
     fun modelFor(provider: AiProvider): String =
         modelIds[provider]?.takeIf { it.isNotBlank() } ?: provider.defaultModel

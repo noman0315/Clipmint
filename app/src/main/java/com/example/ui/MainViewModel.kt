@@ -218,6 +218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         explicitKind: String?,
         aspectRatio: String,
         defaultClipCount: Int,
+        defaultEditOptions: com.example.data.model.ClipEditOptions? = null,
         onComplete: (Int) -> Unit = {}
     ) {
         if (pipelineJob?.isActive == true) return
@@ -291,7 +292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _rankingInProgress.value = false
 
-            // Step 3: Auto-render clips with selected aspect ratio & smart defaults
+            // Step 3: Auto-render clips with selected aspect ratio & user's chosen look
             val sourceFile = runDir.listFiles()?.firstOrNull {
                 it.isFile && it.name.startsWith("source.") &&
                     it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
@@ -307,7 +308,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (pipelineStopped) break
                     _renderingClipId.value = clip.id
                     _rankingStatus.value = "Step 4/4: Rendering clip ${clip.rank}/${savedEntities.size} ($aspectRatio)..."
-                    val opts = com.example.data.model.ClipEditOptions(
+                    val opts = (defaultEditOptions ?: com.example.data.model.ClipEditOptions(
                         captionPreset = defaultPreset,
                         aspectRatio = aspectRatio,
                         logoCorner = defaultCorner,
@@ -317,6 +318,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         addSfx = true,
                         useCustomSfxAuto = true,
                         musicLevel = "medium"
+                    )).copy(
+                        aspectRatio = aspectRatio,
+                        logoCorner = defaultCorner
                     )
                     com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, opts)
                     val renderRes = ClipRenderer.renderClip(
@@ -329,8 +333,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             outputDir = clipsOutDir,
                             startSeconds = clip.startSeconds,
                             endSeconds = clip.endSeconds,
-                            aspectRatio = aspectRatio,
-                            captionPreset = defaultPreset,
+                            aspectRatio = opts.aspectRatio,
+                            captionPreset = opts.captionPreset,
+                            captionSize = opts.captionSize,
+                            captionPlacement = opts.captionPlacement,
                             words = transcript.words,
                             layoutMode = clip.layout,
                             encoderMode = settings.value.videoEncoder,
@@ -846,6 +852,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveSpareGeminiKeys(rawLines: String) {
         viewModelScope.launch { settingsRepo.saveSpareGeminiKeys(rawLines) }
+    }
+
+    fun saveSpareGroqKeys(rawLines: String) {
+        viewModelScope.launch { settingsRepo.saveSpareGroqKeys(rawLines) }
     }
 
     fun savePexelsKey(key: String) {

@@ -42,6 +42,7 @@ class SettingsRepository(private val context: Context) {
 
         // Encrypted API keys
         val ENC_SPARE_GEMINI = stringPreferencesKey("enc_spare_gemini")
+        val ENC_SPARE_GROQ = stringPreferencesKey("enc_spare_groq")
         val ENC_PEXELS_KEY = stringPreferencesKey("enc_pexels_key")
         val ENC_PIXABAY_KEY = stringPreferencesKey("enc_pixabay_key")
 
@@ -82,6 +83,7 @@ class SettingsRepository(private val context: Context) {
             modelIds = modelIds,
             apiKeys = apiKeys,
             spareGeminiKeys = KeystoreCrypto.decrypt(prefs[Keys.ENC_SPARE_GEMINI].orEmpty()),
+            spareGroqKeys = KeystoreCrypto.decrypt(prefs[Keys.ENC_SPARE_GROQ].orEmpty()),
             pexelsKey = KeystoreCrypto.decrypt(prefs[Keys.ENC_PEXELS_KEY].orEmpty()),
             pixabayKey = KeystoreCrypto.decrypt(prefs[Keys.ENC_PIXABAY_KEY].orEmpty()),
             ollamaBaseUrl = prefs[Keys.OLLAMA_BASE_URL] ?: "http://192.168.1.100:11434",
@@ -169,6 +171,16 @@ class SettingsRepository(private val context: Context) {
                 prefs.remove(Keys.ENC_SPARE_GEMINI)
             } else {
                 prefs[Keys.ENC_SPARE_GEMINI] = KeystoreCrypto.encrypt(rawLines.trim())
+            }
+        }
+    }
+
+    suspend fun saveSpareGroqKeys(rawLines: String) {
+        context.clipMintDataStore.edit { prefs ->
+            if (rawLines.isBlank()) {
+                prefs.remove(Keys.ENC_SPARE_GROQ)
+            } else {
+                prefs[Keys.ENC_SPARE_GROQ] = KeystoreCrypto.encrypt(rawLines.trim())
             }
         }
     }

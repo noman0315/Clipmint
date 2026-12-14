@@ -50,9 +50,10 @@ object WhisperTranscriber {
     const val MODEL_MULTILINGUAL = "whisper-large-v3"
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
-        .writeTimeout(180, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(75, TimeUnit.SECONDS)
         .build()
 
     fun pickModel(languageCode: String): String {
@@ -125,14 +126,16 @@ object WhisperTranscriber {
         }
 
     /**
-     * Transcribes one audio chunk (e.g. mono 16 kHz FLAC) with retry/backoff.
+     * Transcribes one audio chunk (e.g. mono 16 kHz FLAC) with fast timeouts,
+     * capped Retry-After handling, and live status callbacks so it never appears stuck.
      */
     suspend fun transcribeChunk(
         apiKey: String,
         audioFile: File,
         languageCode: String = "en",
         offsetSeconds: Double = 0.0,
-        maxRetries: Int = 3
+        maxRetries: Int = 2,
+        onStatus: ((String) -> Unit)? = null
     ): Result<TranscriptChunkResult> = withContext(Dispatchers.IO) {
         val trimmed = apiKey.trim()
         if (trimmed.isEmpty()) {
@@ -148,6 +151,7 @@ object WhisperTranscriber {
             )
         }
 
+        val sizeLabel = String.format(java.util.Locale.US, "%.1f MB", audioFile.length() / (1024.0 * 1024.0))
         val model = pickModel(languageCode)
         val mime = when (audioFile.extension.lowercase()) {
             "flac" -> "audio/flac"
@@ -159,9 +163,10 @@ object WhisperTranscriber {
         }.toMediaType()
 
         var attempt = 0
-        var backoffMs = 2000L
-        while (true) {
+        var backoffMs = 2500L
+        while (attempt < maxRetries) {
             attempt++
+            onStatus?.invoke("Uploading $sizeLabel to Groq Whisper ($model, try $attempt/$maxRetries)...")
             try {
                 val formBuilder = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
@@ -187,10 +192,19 @@ object WhisperTranscriber {
                     if (response.isSuccessful) {
                         return@withContext Result.success(parseVerboseJson(body, offsetSeconds))
                     }
+                    val retryAfterSec = response.header("Retry-After")?.toLongOrNull()
+                    if (response.code == 429 && retryAfterSec != null && retryAfterSec > 15L) {
+                        return@withContext Result.failure(
+                            IllegalStateException(
+                                "Groq Whisper rate limit: wait ${retryAfterSec}s before retrying (or switch to Gemini Audio in Settings)."
+                            )
+                        )
+                    }
                     val retryable = response.code == 429 || response.code >= 500
                     if (retryable && attempt < maxRetries) {
-                        val retryAfterSec = response.header("Retry-After")?.toLongOrNull()
-                        delay(if (retryAfterSec != null) retryAfterSec * 1000L else backoffMs)
+                        val waitMs = (retryAfterSec?.times(1000L) ?: backoffMs).coerceIn(1000L, 15_000L)
+                        onStatus?.invoke("Groq HTTP ${response.code} — retrying in ${waitMs / 1000}s...")
+                        delay(waitMs)
                         backoffMs *= 2
                         return@use
                     }
@@ -202,23 +216,26 @@ object WhisperTranscriber {
                     val friendly = when (response.code) {
                         401, 403 -> "Whisper auth failed (HTTP ${response.code}). Check your Groq key."
                         413 -> "Audio chunk exceeded upload size limit (HTTP 413)."
-                        429 -> "Groq Whisper rate limit exceeded (HTTP 429). Retry shortly."
+                        429 -> "Groq Whisper rate limit exceeded (HTTP 429). Wait a moment or switch to Gemini Audio."
                         else -> "Whisper error HTTP ${response.code}${if (errDetail.isNotBlank()) ": $errDetail" else ""}"
                     }
                     return@withContext Result.failure(IllegalStateException(friendly))
                 }
             } catch (e: Exception) {
+                val reason = e.message?.take(120) ?: e.javaClass.simpleName
                 if (attempt >= maxRetries) {
                     return@withContext Result.failure(
-                        IllegalStateException("Whisper request failed: ${e.message?.take(140) ?: "unknown error"}")
+                        IllegalStateException(
+                            "Groq Whisper timed out or failed ($reason). Check internet or switch to Gemini Audio in Settings."
+                        )
                     )
                 }
+                onStatus?.invoke("Network stall ($reason) — retrying in ${backoffMs / 1000}s...")
                 delay(backoffMs)
                 backoffMs *= 2
             }
         }
-        @Suppress("UNREACHABLE_CODE")
-        Result.failure(IllegalStateException("Whisper request exhausted retries."))
+        Result.failure(IllegalStateException("Whisper request timed out after $maxRetries tries."))
     }
 
     /**
