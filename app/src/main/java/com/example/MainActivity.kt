@@ -38,6 +38,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import android.content.Intent
 import com.example.ui.MainViewModel
+import com.example.ui.screens.ClipBoostSheet
 import com.example.ui.screens.ClipPlayerScreen
 import com.example.ui.screens.ClipsScreen
 import com.example.ui.screens.CreateScreen
@@ -128,6 +129,14 @@ class MainActivity : ComponentActivity() {
             val renderingClipId by viewModel.renderingClipId.collectAsStateWithLifecycle()
             val renderMessage by viewModel.renderMessage.collectAsStateWithLifecycle()
             val activePlayerClipId by viewModel.activePlayerClipId.collectAsStateWithLifecycle()
+            val activeClipEdits by viewModel.activeClipEdits.collectAsStateWithLifecycle()
+            val activeClipWords by viewModel.activeClipWords.collectAsStateWithLifecycle()
+            val bRollFetching by viewModel.bRollFetching.collectAsStateWithLifecycle()
+            val bRollStatus by viewModel.bRollStatus.collectAsStateWithLifecycle()
+            val activeBoostClip by viewModel.activeBoostClip.collectAsStateWithLifecycle()
+            val activeBoostData by viewModel.activeBoostData.collectAsStateWithLifecycle()
+            val boostGenerating by viewModel.boostGenerating.collectAsStateWithLifecycle()
+            val boostStatus by viewModel.boostStatus.collectAsStateWithLifecycle()
             val runs by viewModel.runs.collectAsStateWithLifecycle()
             val clips by viewModel.clips.collectAsStateWithLifecycle()
             val unfinishedRun = runs.firstOrNull { it.status != "done" }
@@ -256,6 +265,9 @@ class MainActivity : ComponentActivity() {
                                             viewModel.selectClipForPlayer(clip.id)
                                             navController.navigate(Routes.PLAYER)
                                         },
+                                        onBoostClip = { clip ->
+                                            viewModel.openBoostForClip(clip)
+                                        },
                                         onSaveToGallery = viewModel::saveClipToGallery,
                                         onDeleteClip = viewModel::deleteClip
                                     )
@@ -265,10 +277,29 @@ class MainActivity : ComponentActivity() {
                                     if (clip != null) {
                                         ClipPlayerScreen(
                                             clip = clip,
+                                            editOptions = activeClipEdits,
+                                            clipWords = activeClipWords,
                                             isRendering = renderingClipId == clip.id,
                                             renderMessage = renderMessage,
-                                            onReRender = { c, preset, ar ->
-                                                viewModel.renderClip(c, preset, ar)
+                                            isFetchingBRoll = bRollFetching,
+                                            bRollStatus = bRollStatus,
+                                            hasStockKeys = settings.pexelsKey.isNotBlank() || settings.pixabayKey.isNotBlank(),
+                                            onEditOptionsChange = { updated ->
+                                                viewModel.updateActiveClipEdits(clip, updated)
+                                            },
+                                            onFetchBRoll = { query ->
+                                                viewModel.fetchBRollForActiveClip(clip, query)
+                                            },
+                                            onReRender = { c, opts ->
+                                                viewModel.renderClip(
+                                                    clip = c,
+                                                    captionPreset = opts.captionPreset,
+                                                    aspectRatio = opts.aspectRatio,
+                                                    editOptionsOverride = opts
+                                                )
+                                            },
+                                            onBoostClip = { c ->
+                                                viewModel.openBoostForClip(c)
                                             },
                                             onSaveToGallery = viewModel::saveClipToGallery,
                                             onDelete = viewModel::deleteClip,
@@ -324,6 +355,20 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
+                        }
+
+                        activeBoostClip?.let { boostClip ->
+                            ClipBoostSheet(
+                                clip = boostClip,
+                                boost = activeBoostData,
+                                isGenerating = boostGenerating,
+                                statusMessage = boostStatus,
+                                onGenerate = { viewModel.generateBoostForClip(boostClip) },
+                                onUpdateBoost = { updated ->
+                                    viewModel.updateActiveBoostData(boostClip, updated)
+                                },
+                                onDismiss = { viewModel.closeBoostSheet() }
+                            )
                         }
                     }
                 }

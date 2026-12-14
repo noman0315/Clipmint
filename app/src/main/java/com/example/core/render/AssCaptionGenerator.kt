@@ -95,7 +95,11 @@ object AssCaptionGenerator {
         primaryColorOverride: String? = null,
         fontNameOverride: String? = null,
         hookLine: String? = null,
-        persistentTitle: String? = null
+        persistentTitle: String? = null,
+        emojiEnabled: Boolean = false,
+        wordOverrides: Map<Int, String> = emptyMap(),
+        reactionEmoji: String = "",
+        keptSegments: List<TimeWindow>? = null
     ): String {
         val preset = PRESETS[presetId.lowercase()] ?: PRESETS.getValue("bold")
         val sizeMult = SIZE_MULTIPLIERS[sizeId.lowercase()] ?: 1.0
@@ -114,6 +118,11 @@ object AssCaptionGenerator {
         val clampedPlacement = placementFraction.coerceIn(0.25, 0.88)
         val marginV = ((1.0 - clampedPlacement) * height).roundToInt().coerceAtLeast(40)
         val titleSize = (shortSide * 0.052).roundToInt().coerceAtLeast(22)
+        val reactionSize = (shortSide * 0.11).roundToInt().coerceAtLeast(44)
+
+        val effectiveDuration = if (!keptSegments.isNullOrEmpty()) {
+            keptSegments.sumOf { (it.endSec - it.startSec).coerceAtLeast(0.0) }.coerceAtLeast(0.5)
+        } else clipDurationSeconds
 
         val sb = StringBuilder()
         sb.appendLine("[Script Info]")
@@ -127,6 +136,7 @@ object AssCaptionGenerator {
         sb.appendLine("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding")
         sb.appendLine("Style: Default,$fontName,$fontSize,$primaryColor,$activeColor,$edgeColor,$backColor,-1,0,0,0,100,100,${preset.spacing},0,$borderStyle,${String.format("%.1f", outline)},${String.format("%.1f", shadow)},2,40,40,$marginV,1")
         sb.appendLine("Style: Title,$fontName,$titleSize,&H00FFFFFF,&H00FFE14D,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,6,0,8,50,50,${(height * 0.08).roundToInt()},1")
+        sb.appendLine("Style: Reaction,$fontName,$reactionSize,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,2,7,48,48,${(height * 0.06).roundToInt()},1")
         sb.appendLine()
         sb.appendLine("[Events]")
         sb.appendLine("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text")
@@ -136,24 +146,59 @@ object AssCaptionGenerator {
         val hookText = hookLine?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
         if (titleText != null) {
             sb.appendLine(
-                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(clipDurationSeconds)},Title,,0,0,0,,${escapeAss(titleText)}"
+                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(effectiveDuration)},Title,,0,0,0,,${escapeAss(titleText)}"
             )
         } else if (hookText != null) {
-            val hookEnd = minOf(2.6, clipDurationSeconds)
+            val hookEnd = minOf(2.6, effectiveDuration)
             sb.appendLine(
                 "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(hookEnd)},Title,,0,0,0,,${escapeAss(hookText)}"
             )
         }
 
+        // Optional reaction emoji badge
+        if (reactionEmoji.isNotBlank()) {
+            sb.appendLine(
+                "Dialogue: 2,${formatAssTime(0.0)},${formatAssTime(effectiveDuration)},Reaction,,0,0,0,,${escapeAss(reactionEmoji)}"
+            )
+        }
+
+        // Helper to map relative time through keptSegments if pauses/fillers were cut
+        fun remapTime(relTime: Double): Double? {
+            if (keptSegments.isNullOrEmpty() || keptSegments.size == 1 && keptSegments[0].startSec == 0.0 && keptSegments[0].endSec == clipDurationSeconds) {
+                return relTime.coerceIn(0.0, effectiveDuration)
+            }
+            var acc = 0.0
+            for (seg in keptSegments) {
+                if (relTime >= seg.startSec && relTime <= seg.endSec) {
+                    return acc + (relTime - seg.startSec)
+                }
+                acc += (seg.endSec - seg.startSec)
+            }
+            return null
+        }
+
         // Group words into short punchy lines
+        var relativeIdx = 0
         val relativeWords = words.mapNotNull { w ->
             val relStart = w.start - clipStartSeconds
             val relEnd = w.end - clipStartSeconds
             if (relEnd <= 0.0 || relStart >= clipDurationSeconds) return@mapNotNull null
+            val currentIdx = relativeIdx++
+            val overridden = wordOverrides[currentIdx]?.trim()
+            val rawToken = if (!overridden.isNullOrEmpty()) overridden else w.word
+            if (rawToken.isBlank()) return@mapNotNull null
+
+            val mappedStart = remapTime(relStart.coerceIn(0.0, clipDurationSeconds)) ?: return@mapNotNull null
+            val mappedEnd = remapTime(relEnd.coerceIn(relStart.coerceIn(0.0, clipDurationSeconds) + 0.05, clipDurationSeconds))
+                ?: (mappedStart + 0.25).coerceAtMost(effectiveDuration)
+            val baseText = if (preset.upperCase) rawToken.uppercase() else rawToken
+            val emoji = if (emojiEnabled) AutoEditPlanner.emojiForWord(rawToken) else null
+            val finalWord = if (emoji != null) "$baseText $emoji" else baseText
+
             TranscriptWord(
-                word = if (preset.upperCase) w.word.uppercase() else w.word,
-                start = relStart.coerceIn(0.0, clipDurationSeconds),
-                end = relEnd.coerceIn(relStart.coerceIn(0.0, clipDurationSeconds) + 0.05, clipDurationSeconds)
+                word = finalWord,
+                start = mappedStart.coerceIn(0.0, effectiveDuration),
+                end = mappedEnd.coerceIn(mappedStart.coerceIn(0.0, effectiveDuration) + 0.05, effectiveDuration)
             )
         }
 
@@ -162,7 +207,7 @@ object AssCaptionGenerator {
             for (activeIdx in group.indices) {
                 val activeWord = group[activeIdx]
                 val nextStart = if (activeIdx + 1 < group.size) group[activeIdx + 1].start else activeWord.end
-                val endT = maxOf(activeWord.start + 0.08, nextStart).coerceAtMost(clipDurationSeconds)
+                val endT = maxOf(activeWord.start + 0.08, nextStart).coerceAtMost(effectiveDuration)
 
                 val lineText = buildString {
                     group.forEachIndexed { idx, w ->

@@ -5,14 +5,13 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,15 +23,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,20 +55,30 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.example.core.media.TranscriptWord
 import com.example.core.ranking.HighlightRanker
 import com.example.core.ranking.PromptParser
 import com.example.core.render.ClipRenderer
 import com.example.data.local.ClipEntity
+import com.example.data.model.ClipEditOptions
 import com.example.ui.theme.StatusErr
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClipPlayerScreen(
     clip: ClipEntity,
+    editOptions: ClipEditOptions,
+    clipWords: List<TranscriptWord>,
     isRendering: Boolean,
     renderMessage: String?,
-    onReRender: (clip: ClipEntity, captionPreset: String, aspectRatio: String) -> Unit,
+    isFetchingBRoll: Boolean,
+    bRollStatus: String?,
+    hasStockKeys: Boolean,
+    onEditOptionsChange: (ClipEditOptions) -> Unit,
+    onFetchBRoll: (String) -> Unit,
+    onReRender: (clip: ClipEntity, options: ClipEditOptions) -> Unit,
+    onBoostClip: (clip: ClipEntity) -> Unit,
     onSaveToGallery: (clip: ClipEntity, onResult: (String) -> Unit) -> Unit,
     onDelete: (clip: ClipEntity) -> Unit,
     onBack: () -> Unit
@@ -79,8 +86,6 @@ fun ClipPlayerScreen(
     val context = LocalContext.current
     val file = remember(clip.filePath) { File(clip.filePath) }
     var muted by remember { mutableStateOf(false) }
-    var captionPreset by remember { mutableStateOf("bold") }
-    var aspectRatio by remember { mutableStateOf("9:16") }
 
     val exoPlayer = remember(clip.filePath) {
         ExoPlayer.Builder(context).build().apply {
@@ -145,8 +150,18 @@ fun ClipPlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(if (aspectRatio == "16:9") 16f / 9f else 9f / 14f)
+                        .heightIn(max = 380.dp)
+                        .aspectRatio(
+                            when (editOptions.aspectRatio) {
+                                "16:9" -> 16f / 9f
+                                "1:1" -> 1f
+                                "4:5" -> 4f / 5f
+                                else -> 9f / 14f
+                            },
+                            matchHeightConstraintsFirst = true
+                        )
                         .clip(RoundedCornerShape(16.dp))
+                        .align(Alignment.CenterHorizontally)
                 ) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
@@ -171,7 +186,7 @@ fun ClipPlayerScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Clip not rendered yet. Tap Render below to create the MP4.",
+                            text = "Clip not rendered yet. Configure edits below and tap Apply edits & re-render.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
@@ -194,13 +209,21 @@ fun ClipPlayerScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Save / Share buttons
-            if (file.exists()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
+            if (!renderMessage.isNullOrBlank()) {
+                Text(
+                    text = renderMessage,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            // Mobile-friendly Save / Share / Boost action bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (file.exists()) {
+                    OutlinedButton(
                         onClick = {
                             onSaveToGallery(clip) { msg ->
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -212,7 +235,7 @@ fun ClipPlayerScreen(
                             .testTag("player_save_button")
                     ) {
                         Icon(Icons.Filled.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text("Save")
                     }
                     OutlinedButton(
@@ -228,66 +251,37 @@ fun ClipPlayerScreen(
                             .testTag("player_share_button")
                     ) {
                         Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text("Share")
                     }
                 }
-            }
-
-            // Quick Caption & Shape Re-Render Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                Button(
+                    onClick = { onBoostClip(clip) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("player_boost_button")
                 ) {
-                    Text("Render style", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Text("Captions", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("bold", "punch", "clean", "comic", "off").forEach { preset ->
-                            FilterChip(
-                                selected = captionPreset == preset,
-                                onClick = { captionPreset = preset },
-                                label = { Text(preset.replaceFirstChar { it.uppercase() }) }
-                            )
-                        }
-                    }
-                    Text("Aspect ratio", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("9:16", "4:5", "1:1", "16:9").forEach { ar ->
-                            FilterChip(
-                                selected = aspectRatio == ar,
-                                onClick = { aspectRatio = ar },
-                                label = { Text(ar) }
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = { onReRender(clip, captionPreset, aspectRatio) },
-                        enabled = !isRendering,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("player_rerender_button")
-                    ) {
-                        if (isRendering) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Text(if (isRendering) (renderMessage ?: "Rendering...") else "Re-render clip")
-                    }
+                    Icon(Icons.Filled.RocketLaunch, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Boost")
                 }
             }
+
+            // Phase 5 Full Editing Tools Card
+            ClipEditorCard(
+                clip = clip,
+                options = editOptions,
+                clipWords = clipWords,
+                isRendering = isRendering,
+                renderMessage = renderMessage,
+                isFetchingBRoll = isFetchingBRoll,
+                bRollStatus = bRollStatus,
+                hasStockKeys = hasStockKeys,
+                onOptionsChange = onEditOptionsChange,
+                onFetchBRoll = onFetchBRoll,
+                onApplyAndRender = { onReRender(clip, editOptions) }
+            )
         }
     }
 }

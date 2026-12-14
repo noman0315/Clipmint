@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.example.core.media.MediaEngineManager
 import com.example.core.media.TranscriptWord
+import com.example.data.model.ClipEditOptions
 import com.example.data.model.SelfTestReport
 import com.example.data.model.VideoEncoderMode
 import kotlinx.coroutines.Dispatchers
@@ -35,14 +36,16 @@ data class RenderRequest(
     val persistentTitle: String? = null,
     val words: List<TranscriptWord> = emptyList(),
     val layoutMode: String = "auto",
-    val encoderMode: VideoEncoderMode = VideoEncoderMode.AUTO
+    val encoderMode: VideoEncoderMode = VideoEncoderMode.AUTO,
+    val editOptions: ClipEditOptions = ClipEditOptions()
 )
 
 data class RenderOutcome(
     val outputFile: File,
     val layoutUsed: String,
     val captionsBurned: Boolean,
-    val encoderUsed: String
+    val encoderUsed: String,
+    val appliedExtras: List<String> = emptyList()
 )
 
 object ClipRenderer {
@@ -67,32 +70,95 @@ object ClipRenderer {
             return@withContext Result.failure(IllegalStateException("Source video file not found for rendering."))
         }
         request.outputDir.mkdirs()
-        val duration = (request.endSeconds - request.startSeconds).coerceAtLeast(1.0)
-        val (outW, outH) = outputDimensions(request.aspectRatio, request.target720p)
+
+        val opts = request.editOptions
+        val effStart = (opts.trimStartSeconds ?: request.startSeconds).coerceAtLeast(0.0)
+        val effEnd = (opts.trimEndSeconds ?: request.endSeconds).coerceAtLeast(effStart + 1.0)
+        val rawDuration = (effEnd - effStart).coerceAtLeast(1.0)
+        val effAspect = opts.aspectRatio.ifBlank { request.aspectRatio }
+        val effPreset = opts.captionPreset.ifBlank { request.captionPreset }
+        val effSize = opts.captionSize.ifBlank { request.captionSize }
+        val effLayout = opts.layoutMode.ifBlank { request.layoutMode }
+        val (outW, outH) = outputDimensions(effAspect, request.target720p)
 
         onProgress(5, "Analyzing framing with ML Kit...")
-        val layoutPlan = FaceLayoutAnalyzer.analyzeClipLayout(
+        val baseLayout = FaceLayoutAnalyzer.analyzeClipLayout(
             sourceFile = request.sourceVideo,
-            startSeconds = request.startSeconds,
-            endSeconds = request.endSeconds,
-            requestedMode = request.layoutMode
+            startSeconds = effStart,
+            endSeconds = effEnd,
+            requestedMode = effLayout
         )
+        // Apply user drag-crop overrides if not strictly auto
+        val layoutPlan = when {
+            effLayout == "stacked" -> baseLayout.copy(
+                layoutMode = "stacked",
+                webcamBoxNorm = NormRect(
+                    left = opts.webcamBoxLeft.coerceIn(0f, 0.72f),
+                    top = opts.webcamBoxTop.coerceIn(0f, 0.72f),
+                    width = 0.28f,
+                    height = 0.28f
+                )
+            )
+            effLayout == "center" || effLayout == "facetrack" -> baseLayout.copy(
+                layoutMode = effLayout,
+                cropCenterXFraction = opts.frameCropX.coerceIn(0f, 1f)
+            )
+            else -> baseLayout
+        }
 
-        val wantsCaptions = request.captionPreset != "off" && request.words.isNotEmpty()
+        // Phase 5 planning: pauses/fillers, punch-ins, SFX, emojis
+        val keptSegments = AutoEditPlanner.buildKeptSegments(
+            words = request.words,
+            clipStartSeconds = effStart,
+            clipDurationSeconds = rawDuration,
+            cutPauses = opts.cutPauses,
+            cutFillers = opts.cutFillers
+        )
+        val cutsActive = keptSegments.size > 1 ||
+            (keptSegments.size == 1 && (keptSegments[0].startSec > 0.2 || keptSegments[0].endSec < rawDuration - 0.2))
+        val effectiveDuration = if (cutsActive) {
+            keptSegments.sumOf { (it.endSec - it.startSec).coerceAtLeast(0.0) }.coerceAtLeast(0.8)
+        } else rawDuration
+
+        val punchInWindows = if (opts.punchIns) AutoEditPlanner.buildPunchInWindows(effectiveDuration) else emptyList()
+        val hasEmojiHit = opts.showEmojis && request.words.any { AutoEditPlanner.emojiForWord(it.word) != null }
+        val sfxCues = if (opts.addSfx) {
+            AutoEditPlanner.buildSfxCues(effectiveDuration, punchInWindows, opts.replayOpener, hasEmojiHit)
+        } else emptyList()
+
+        val appliedExtras = buildList {
+            if (cutsActive) add(if (opts.cutFillers) "Pause/filler cut" else "Pause cut")
+            if (punchInWindows.isNotEmpty()) add("Punch-ins")
+            if (opts.replayOpener) add("Replay opener")
+            if (opts.showEmojis) add("Emoji")
+            if (sfxCues.isNotEmpty()) add("SFX")
+            if (!opts.logoPath.isNullOrBlank() && File(opts.logoPath).exists()) add("Logo")
+            if (!opts.musicPath.isNullOrBlank() && File(opts.musicPath).exists()) add("Music")
+            if (!opts.reactionImagePath.isNullOrBlank() && File(opts.reactionImagePath).exists()) add("Reaction img")
+            if (opts.reactionEmoji.isNotBlank()) add("Reaction")
+            if (!opts.bRollPath.isNullOrBlank() && File(opts.bRollPath).exists()) add("B-roll")
+        }
+
+        val wantsCaptions = (effPreset != "off" && request.words.isNotEmpty()) ||
+            opts.hookLine.isNotBlank() || opts.persistentTitle.isNotBlank() || opts.reactionEmoji.isNotBlank()
         val canBurnAss = selfTest.canUseFfmpegCaptions
         val assFile = if (wantsCaptions) {
-            val placement = if (layoutPlan.layoutMode == "stacked") 0.56 else request.captionPlacement
+            val placement = if (layoutPlan.layoutMode == "stacked") 0.56 else opts.captionPlacement
             val assContent = AssCaptionGenerator.generateAss(
-                words = request.words,
-                clipStartSeconds = request.startSeconds,
-                clipDurationSeconds = duration,
+                words = if (effPreset == "off") emptyList() else request.words,
+                clipStartSeconds = effStart,
+                clipDurationSeconds = rawDuration,
                 width = outW,
                 height = outH,
-                presetId = request.captionPreset,
-                sizeId = request.captionSize,
+                presetId = if (effPreset == "off") "bold" else effPreset,
+                sizeId = effSize,
                 placementFraction = placement,
-                hookLine = request.hookLine,
-                persistentTitle = request.persistentTitle
+                hookLine = opts.hookLine.ifBlank { request.hookLine },
+                persistentTitle = opts.persistentTitle.ifBlank { request.persistentTitle },
+                emojiEnabled = opts.showEmojis,
+                wordOverrides = opts.wordOverrides,
+                reactionEmoji = if (opts.reactionImagePath.isNullOrBlank()) opts.reactionEmoji else "",
+                keptSegments = if (cutsActive) keptSegments else null
             )
             File(request.outputDir, "clip_${request.clipId}.ass").apply { writeText(assContent) }
         } else null
@@ -114,23 +180,67 @@ object ClipRenderer {
         var lastError = "Render failed."
         for (encoder in encodersToTry) {
             val burnAssThisTry = assFile != null && canBurnAss
-            val args = buildFfmpegArgs(
+
+            // Attempt 1: Full Phase 5 enhanced pipeline (if any extras are active)
+            if (appliedExtras.isNotEmpty()) {
+                val enhancedArgs = buildEnhancedFfmpegArgs(
+                    context = context,
+                    sourceFile = request.sourceVideo,
+                    outFile = outFile,
+                    startSeconds = effStart,
+                    rawDuration = rawDuration,
+                    effectiveDuration = effectiveDuration,
+                    outW = outW,
+                    outH = outH,
+                    layoutPlan = layoutPlan,
+                    assFile = if (burnAssThisTry) assFile else null,
+                    encoder = encoder,
+                    opts = opts,
+                    keptSegments = if (cutsActive) keptSegments else emptyList(),
+                    punchInWindows = punchInWindows,
+                    sfxCues = sfxCues
+                )
+                onProgress(15, "Rendering with edits (${appliedExtras.joinToString(", ")})...")
+                val enhRes = MediaEngineManager.runFfmpeg(
+                    context = context,
+                    args = enhancedArgs,
+                    processId = "render_${request.clipId}_enh",
+                    totalDurationSeconds = effectiveDuration
+                ) { pct, _ ->
+                    onProgress(15 + (pct * 0.85).toInt(), "Rendering ($pct%)...")
+                }
+                if (enhRes.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
+                    return@withContext Result.success(
+                        RenderOutcome(
+                            outputFile = outFile,
+                            layoutUsed = layoutPlan.layoutMode,
+                            captionsBurned = burnAssThisTry,
+                            encoderUsed = encoder,
+                            appliedExtras = appliedExtras
+                        )
+                    )
+                }
+                lastError = "FFmpeg enhanced ($encoder) exit ${enhRes.exitCode}: ${enhRes.output.take(180)}"
+            }
+
+            // Attempt 2: Core layout + captions fallback
+            val coreArgs = buildCoreFfmpegArgs(
                 sourceFile = request.sourceVideo,
                 outFile = outFile,
-                startSeconds = request.startSeconds,
-                durationSeconds = duration,
+                startSeconds = effStart,
+                durationSeconds = rawDuration,
                 outW = outW,
                 outH = outH,
                 layoutPlan = layoutPlan,
                 assFile = if (burnAssThisTry) assFile else null,
                 encoder = encoder
             )
-            onProgress(15, "Rendering clip (${request.aspectRatio}, ${layoutPlan.layoutMode}, $encoder)...")
+            onProgress(15, "Rendering clip ($effAspect, ${layoutPlan.layoutMode}, $encoder)...")
             val res = MediaEngineManager.runFfmpeg(
                 context = context,
-                args = args,
+                args = coreArgs,
                 processId = "render_${request.clipId}",
-                totalDurationSeconds = duration
+                totalDurationSeconds = rawDuration
             ) { pct, _ ->
                 onProgress(15 + (pct * 0.85).toInt(), "Rendering ($pct%)...")
             }
@@ -140,19 +250,20 @@ object ClipRenderer {
                         outputFile = outFile,
                         layoutUsed = layoutPlan.layoutMode,
                         captionsBurned = burnAssThisTry,
-                        encoderUsed = encoder
+                        encoderUsed = encoder,
+                        appliedExtras = emptyList()
                     )
                 )
             }
             lastError = "FFmpeg ($encoder) exit ${res.exitCode}: ${res.output.take(200)}"
 
-            // If subtitle filter failed at runtime, retry without burn-in so user still gets a playable clip
+            // Attempt 3: Plain layout without captions
             if (burnAssThisTry) {
-                val plainArgs = buildFfmpegArgs(
+                val plainArgs = buildCoreFfmpegArgs(
                     sourceFile = request.sourceVideo,
                     outFile = outFile,
-                    startSeconds = request.startSeconds,
-                    durationSeconds = duration,
+                    startSeconds = effStart,
+                    durationSeconds = rawDuration,
                     outW = outW,
                     outH = outH,
                     layoutPlan = layoutPlan,
@@ -163,7 +274,7 @@ object ClipRenderer {
                     context = context,
                     args = plainArgs,
                     processId = "render_${request.clipId}_plain",
-                    totalDurationSeconds = duration
+                    totalDurationSeconds = rawDuration
                 ) { pct, _ -> onProgress(15 + (pct * 0.85).toInt(), "Rendering without captions ($pct%)...") }
                 if (plainRes.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
                     return@withContext Result.success(
@@ -171,7 +282,8 @@ object ClipRenderer {
                             outputFile = outFile,
                             layoutUsed = layoutPlan.layoutMode,
                             captionsBurned = false,
-                            encoderUsed = encoder
+                            encoderUsed = encoder,
+                            appliedExtras = emptyList()
                         )
                     )
                 }
@@ -180,7 +292,213 @@ object ClipRenderer {
         Result.failure(IllegalStateException(lastError))
     }
 
-    private fun buildFfmpegArgs(
+    private fun buildEnhancedFfmpegArgs(
+        context: Context,
+        sourceFile: File,
+        outFile: File,
+        startSeconds: Double,
+        rawDuration: Double,
+        effectiveDuration: Double,
+        outW: Int,
+        outH: Int,
+        layoutPlan: FaceLayoutPlan,
+        assFile: File?,
+        encoder: String,
+        opts: ClipEditOptions,
+        keptSegments: List<TimeWindow>,
+        punchInWindows: List<TimeWindow>,
+        sfxCues: List<SfxCue>
+    ): List<String> {
+        val inputs = mutableListOf<String>()
+        val filters = mutableListOf<String>()
+
+        // Input 0: source video
+        inputs.addAll(listOf("-ss", fmt(startSeconds), "-t", fmt(rawDuration), "-i", sourceFile.absolutePath))
+        var nextInputIdx = 1
+
+        // Optional logo
+        val logoFile = opts.logoPath?.let { File(it) }?.takeIf { it.exists() }
+        val logoIdx = if (logoFile != null) {
+            inputs.addAll(listOf("-i", logoFile.absolutePath))
+            nextInputIdx++
+        } else -1
+
+        // Optional reaction image
+        val reactionFile = opts.reactionImagePath?.let { File(it) }?.takeIf { it.exists() }
+        val reactionIdx = if (reactionFile != null) {
+            inputs.addAll(listOf("-i", reactionFile.absolutePath))
+            nextInputIdx++
+        } else -1
+
+        // Optional B-roll cutaway
+        val bRollFile = opts.bRollPath?.let { File(it) }?.takeIf { it.exists() }
+        val bRollIdx = if (bRollFile != null) {
+            inputs.addAll(listOf("-t", "2.6", "-i", bRollFile.absolutePath))
+            nextInputIdx++
+        } else -1
+
+        // Optional background music
+        val musicFile = opts.musicPath?.let { File(it) }?.takeIf { it.exists() }
+        val musicIdx = if (musicFile != null) {
+            inputs.addAll(listOf("-stream_loop", "-1", "-i", musicFile.absolutePath))
+            nextInputIdx++
+        } else -1
+
+        // Optional synthesized SFX files
+        val sfxInputs = sfxCues.map { cue ->
+            val wav = SfxGenerator.getOrCreateSfx(context, cue.kind)
+            inputs.addAll(listOf("-i", wav.absolutePath))
+            cue to nextInputIdx++
+        }
+
+        // Base video/audio trimming & concat if pause/filler cutting is enabled
+        var vLabel = "0:v"
+        var aLabel = "0:a"
+        if (keptSegments.isNotEmpty()) {
+            val vParts = mutableListOf<String>()
+            val aParts = mutableListOf<String>()
+            keptSegments.forEachIndexed { idx, seg ->
+                filters.add("[$vLabel]trim=start=${fmt(seg.startSec)}:end=${fmt(seg.endSec)},setpts=PTS-STARTPTS[vs$idx]")
+                filters.add("[$aLabel]atrim=start=${fmt(seg.startSec)}:end=${fmt(seg.endSec)},asetpts=PTS-STARTPTS[as$idx]")
+                vParts.add("[vs$idx]")
+                aParts.add("[as$idx]")
+            }
+            val concatInputs = keptSegments.indices.joinToString("") { "${vParts[it]}${aParts[it]}" }
+            filters.add("${concatInputs}concat=n=${keptSegments.size}:v=1:a=1[vcut][acut]")
+            vLabel = "vcut"
+            aLabel = "acut"
+        }
+
+        // Base layout crop/scale
+        if (layoutPlan.layoutMode == "stacked" && layoutPlan.webcamBoxNorm != null) {
+            val topH = (outH * 0.42).roundToInt().let { if (it % 2 == 0) it else it + 1 }
+            val botH = outH - topH
+            val wb = layoutPlan.webcamBoxNorm
+            filters.add("[$vLabel]split=2[vtop][vbot]")
+            filters.add(
+                "[vtop]crop=iw*${fmt(wb.width.toDouble())}:ih*${fmt(wb.height.toDouble())}:iw*${fmt(wb.left.toDouble())}:ih*${fmt(wb.top.toDouble())}," +
+                    "scale=$outW:$topH:force_original_aspect_ratio=increase,crop=$outW:$topH[cam]"
+            )
+            filters.add("[vbot]scale=$outW:$botH:force_original_aspect_ratio=increase,crop=$outW:$botH[game]")
+            filters.add("[cam][game]vstack=inputs=2[vlay]")
+        } else {
+            val cx = layoutPlan.cropCenterXFraction.coerceIn(0f, 1f)
+            filters.add(
+                "[$vLabel]scale=$outW:$outH:force_original_aspect_ratio=increase," +
+                    "crop=$outW:$outH:(iw-$outW)*${fmt(cx.toDouble())}:(ih-$outH)/2[vlay]"
+            )
+        }
+        vLabel = "vlay"
+
+        // Optional 1.14x punch-ins (centered dynamic zoom on punch windows)
+        if (punchInWindows.isNotEmpty()) {
+            val enableExpr = punchInWindows.joinToString("+") { "between(t,${fmt(it.startSec)},${fmt(it.endSec)})" }
+            val zoomW = (outW / 1.14).roundToInt().let { if (it % 2 == 0) it else it - 1 }
+            val zoomH = (outH / 1.14).roundToInt().let { if (it % 2 == 0) it else it - 1 }
+            filters.add(
+                "[$vLabel]split=2[vp0][vp1];" +
+                    "[vp1]crop=$zoomW:$zoomH:(iw-$zoomW)/2:(ih-$zoomH)/2,scale=$outW:$outH[vpz];" +
+                    "[vp0][vpz]overlay=0:0:enable='$enableExpr'[vpunch]"
+            )
+            vLabel = "vpunch"
+        }
+
+        // Optional B-roll cutaway around 35% into the clip
+        if (bRollIdx >= 0 && effectiveDuration > 5.0) {
+            val bStart = (effectiveDuration * 0.35).coerceAtLeast(2.0)
+            val bEnd = (bStart + 2.4).coerceAtMost(effectiveDuration - 0.5)
+            filters.add("[$bRollIdx:v]scale=$outW:$outH:force_original_aspect_ratio=increase,crop=$outW:$outH,setpts=PTS-STARTPTS+${fmt(bStart)}/TB[vbroll]")
+            filters.add("[$vLabel][vbroll]overlay=0:0:enable='between(t,${fmt(bStart)},${fmt(bEnd)})':eof_action=pass[vbr]")
+            vLabel = "vbr"
+        }
+
+        // Optional logo overlay
+        if (logoIdx >= 0) {
+            val logoW = (outW * 0.14).roundToInt().coerceAtLeast(64)
+            val pad = 32
+            val (lx, ly) = when (opts.logoCorner) {
+                "top_left" -> "$pad" to "$pad"
+                "bottom_left" -> "$pad" to "H-h-$pad"
+                "bottom_right" -> "W-w-$pad" to "H-h-$pad"
+                else -> "W-w-$pad" to "$pad"
+            }
+            filters.add("[$logoIdx:v]scale=$logoW:-1[vlogo]")
+            filters.add("[$vLabel][vlogo]overlay=$lx:$ly[vlg]")
+            vLabel = "vlg"
+        }
+
+        // Optional reaction image overlay (bottom-right badge)
+        if (reactionIdx >= 0) {
+            val reactW = (outW * 0.18).roundToInt().coerceAtLeast(80)
+            filters.add("[$reactionIdx:v]scale=$reactW:-1[vreact]")
+            filters.add("[$vLabel][vreact]overlay=W-w-36:H-h-220[vrc]")
+            vLabel = "vrc"
+        }
+
+        // Optional replay opener (prepend 2s teaser from the middle of the clip)
+        if (opts.replayOpener && effectiveDuration > 6.0) {
+            val peakStart = (effectiveDuration * 0.45).coerceAtMost(effectiveDuration - 2.2)
+            filters.add("[$vLabel]split=2[vop_src][vmain_src]")
+            filters.add("[$aLabel]asplit=2[aop_src][amain_src]")
+            filters.add("[vop_src]trim=start=${fmt(peakStart)}:duration=2.0,setpts=PTS-STARTPTS[vop]")
+            filters.add("[aop_src]atrim=start=${fmt(peakStart)}:duration=2.0,asetpts=PTS-STARTPTS[aop]")
+            filters.add("[vmain_src]setpts=PTS-STARTPTS[vmain2]")
+            filters.add("[amain_src]asetpts=PTS-STARTPTS[amain2]")
+            filters.add("[vop][aop][vmain2][amain2]concat=n=2:v=1:a=1[vrep][arep]")
+            vLabel = "vrep"
+            aLabel = "arep"
+        }
+
+        // Burn ASS captions last so text is always crisp on top of overlays/B-roll
+        if (assFile != null) {
+            filters.add("[$vLabel]subtitles='${escapeFilterPath(assFile.absolutePath)}'[vsub]")
+            vLabel = "vsub"
+        }
+
+        // Audio mixing: background music (with optional ducking) + synthesized SFX
+        val mixInputs = mutableListOf<String>()
+        mixInputs.add("[$aLabel]")
+
+        if (musicIdx >= 0) {
+            val vol = opts.musicVolume.coerceIn(0.02f, 0.5f)
+            if (opts.duckMusic) {
+                filters.add("[$aLabel]asplit=2[avoice][asc]")
+                filters.add("[$musicIdx:a]volume=${fmt(vol.toDouble())}[amusraw]")
+                filters.add("[amusraw][asc]sidechaincompress=threshold=0.04:ratio=6:attack=80:release=350[amus]")
+                mixInputs[0] = "[avoice]"
+                mixInputs.add("[amus]")
+            } else {
+                filters.add("[$musicIdx:a]volume=${fmt(vol.toDouble())}[amus]")
+                mixInputs.add("[amus]")
+            }
+        }
+
+        sfxInputs.forEachIndexed { idx, (cue, inputIdx) ->
+            val delayMs = (cue.timeSec * 1000.0).roundToInt().coerceAtLeast(0)
+            filters.add("[$inputIdx:a]volume=0.45,adelay=$delayMs|$delayMs[sfx$idx]")
+            mixInputs.add("[sfx$idx]")
+        }
+
+        val finalAudioLabel = if (mixInputs.size > 1) {
+            filters.add("${mixInputs.joinToString("")}amix=inputs=${mixInputs.size}:duration=first:normalize=0[aout]")
+            "[aout]"
+        } else {
+            "[$aLabel]"
+        }
+
+        return buildList {
+            add("-y")
+            addAll(inputs)
+            addAll(listOf("-filter_complex", filters.joinToString(";")))
+            addAll(listOf("-map", "[$vLabel]", "-map", finalAudioLabel))
+            addAll(listOf("-c:v", encoder))
+            if (encoder == "libx264") addAll(listOf("-preset", "veryfast", "-crf", "22"))
+            addAll(listOf("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"))
+            add(outFile.absolutePath)
+        }
+    }
+
+    private fun buildCoreFfmpegArgs(
         sourceFile: File,
         outFile: File,
         startSeconds: Double,
@@ -193,7 +511,6 @@ object ClipRenderer {
     ): List<String> {
         val vfChain = mutableListOf<String>()
 
-        // Crop + scale based on layout plan
         if (layoutPlan.layoutMode == "stacked" && layoutPlan.webcamBoxNorm != null) {
             val topH = (outH * 0.42).roundToInt().let { if (it % 2 == 0) it else it + 1 }
             val botH = outH - topH
@@ -202,10 +519,10 @@ object ClipRenderer {
             val subSuffix = if (assEscape != null) ",subtitles='$assEscape'" else ""
             val filterComplex =
                 "[0:v]split=2[vtop][vbot];" +
-                "[vtop]crop=iw*${fmt(wb.width.toDouble())}:ih*${fmt(wb.height.toDouble())}:iw*${fmt(wb.left.toDouble())}:ih*${fmt(wb.top.toDouble())}," +
-                "scale=$outW:$topH:force_original_aspect_ratio=increase,crop=$outW:$topH[cam];" +
-                "[vbot]scale=$outW:$botH:force_original_aspect_ratio=increase,crop=$outW:$botH[game];" +
-                "[cam][game]vstack=inputs=2$subSuffix[vout]"
+                    "[vtop]crop=iw*${fmt(wb.width.toDouble())}:ih*${fmt(wb.height.toDouble())}:iw*${fmt(wb.left.toDouble())}:ih*${fmt(wb.top.toDouble())}," +
+                    "scale=$outW:$topH:force_original_aspect_ratio=increase,crop=$outW:$topH[cam];" +
+                    "[vbot]scale=$outW:$botH:force_original_aspect_ratio=increase,crop=$outW:$botH[game];" +
+                    "[cam][game]vstack=inputs=2$subSuffix[vout]"
 
             return buildList {
                 addAll(listOf("-y", "-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
@@ -218,7 +535,6 @@ object ClipRenderer {
             }
         }
 
-        // facetrack or center crop
         val cx = layoutPlan.cropCenterXFraction.coerceIn(0f, 1f)
         vfChain.add("scale=$outW:$outH:force_original_aspect_ratio=increase")
         vfChain.add("crop=$outW:$outH:(iw-$outW)*${fmt(cx.toDouble())}:(ih-$outH)/2")

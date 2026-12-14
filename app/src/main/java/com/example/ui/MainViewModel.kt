@@ -354,7 +354,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Phase 4 state
+    // Phase 4 & 5 state
     private val _renderingClipId = MutableStateFlow<Long?>(null)
     val renderingClipId: StateFlow<Long?> = _renderingClipId.asStateFlow()
 
@@ -364,14 +364,145 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activePlayerClipId = MutableStateFlow<Long?>(null)
     val activePlayerClipId: StateFlow<Long?> = _activePlayerClipId.asStateFlow()
 
+    private val _activeClipEdits = MutableStateFlow(com.example.data.model.ClipEditOptions())
+    val activeClipEdits: StateFlow<com.example.data.model.ClipEditOptions> = _activeClipEdits.asStateFlow()
+
+    private val _activeClipWords = MutableStateFlow<List<com.example.core.media.TranscriptWord>>(emptyList())
+    val activeClipWords: StateFlow<List<com.example.core.media.TranscriptWord>> = _activeClipWords.asStateFlow()
+
+    private val _bRollFetching = MutableStateFlow(false)
+    val bRollFetching: StateFlow<Boolean> = _bRollFetching.asStateFlow()
+
+    private val _bRollStatus = MutableStateFlow<String?>(null)
+    val bRollStatus: StateFlow<String?> = _bRollStatus.asStateFlow()
+
+    // Phase 6 Boost state
+    private val _activeBoostClip = MutableStateFlow<ClipEntity?>(null)
+    val activeBoostClip: StateFlow<ClipEntity?> = _activeBoostClip.asStateFlow()
+
+    private val _activeBoostData = MutableStateFlow(com.example.core.boost.ClipBoostData())
+    val activeBoostData: StateFlow<com.example.core.boost.ClipBoostData> = _activeBoostData.asStateFlow()
+
+    private val _boostGenerating = MutableStateFlow(false)
+    val boostGenerating: StateFlow<Boolean> = _boostGenerating.asStateFlow()
+
+    private val _boostStatus = MutableStateFlow<String?>(null)
+    val boostStatus: StateFlow<String?> = _boostStatus.asStateFlow()
+
+    fun openBoostForClip(clip: ClipEntity) {
+        _activeBoostClip.value = clip
+        _boostStatus.value = null
+        val runDir = Phase2PipelineRunner.getRunDir(getApplication(), clip.runId)
+        val clipsOutDir = File(runDir, "clips")
+        _activeBoostData.value = com.example.core.boost.ClipBoostData.loadForClip(clipsOutDir, clip.id)
+    }
+
+    fun closeBoostSheet() {
+        _activeBoostClip.value = null
+        _boostStatus.value = null
+    }
+
+    fun updateActiveBoostData(clip: ClipEntity, data: com.example.core.boost.ClipBoostData) {
+        _activeBoostData.value = data
+        val runDir = Phase2PipelineRunner.getRunDir(getApplication(), clip.runId)
+        val clipsOutDir = File(runDir, "clips")
+        com.example.core.boost.ClipBoostData.saveForClip(clipsOutDir, data)
+    }
+
+    fun generateBoostForClip(clip: ClipEntity) {
+        if (_boostGenerating.value) return
+        viewModelScope.launch {
+            _boostGenerating.value = true
+            _boostStatus.value = "Writing Shorts, Reels & TikTok copy..."
+            val runDir = Phase2PipelineRunner.getRunDir(getApplication(), clip.runId)
+            val transcriptFile = File(runDir, "transcript.json")
+            val snippet = if (transcriptFile.exists()) {
+                try {
+                    TranscriptJsonCodec.fromJson(transcriptFile.readText()).words
+                        .filter { it.end >= clip.startSeconds && it.start <= clip.endSeconds }
+                        .joinToString(" ") { it.word }
+                } catch (_: Exception) {
+                    clip.title
+                }
+            } else clip.title
+
+            val res = com.example.core.boost.BoostGenerator.generateBoost(
+                settings = settings.value,
+                clipId = clip.id,
+                clipTitle = clip.title,
+                viralityReason = clip.reason,
+                transcriptSnippet = snippet,
+                existing = _activeBoostData.value
+            )
+            res.onSuccess { generated ->
+                updateActiveBoostData(clip, generated)
+                _boostStatus.value = "Packaging ready! Tap Copy or Share."
+            }.onFailure { err ->
+                _boostStatus.value = err.message ?: "Boost generation failed."
+            }
+            _boostGenerating.value = false
+        }
+    }
+
     fun selectClipForPlayer(clipId: Long) {
         _activePlayerClipId.value = clipId
+        _bRollStatus.value = null
+        val clip = clips.value.firstOrNull { it.id == clipId } ?: return
+        val runDir = Phase2PipelineRunner.getRunDir(getApplication(), clip.runId)
+        val clipsOutDir = File(runDir, "clips")
+        _activeClipEdits.value = com.example.data.model.ClipEditOptions.loadForClip(clipsOutDir, clip.id)
+
+        val transcriptFile = File(runDir, "transcript.json")
+        _activeClipWords.value = if (transcriptFile.exists()) {
+            try {
+                TranscriptJsonCodec.fromJson(transcriptFile.readText()).words.filter { w ->
+                    w.end >= clip.startSeconds && w.start <= clip.endSeconds
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else emptyList()
+    }
+
+    fun updateActiveClipEdits(clip: ClipEntity, options: com.example.data.model.ClipEditOptions) {
+        _activeClipEdits.value = options
+        val runDir = Phase2PipelineRunner.getRunDir(getApplication(), clip.runId)
+        val clipsOutDir = File(runDir, "clips")
+        com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, options)
+    }
+
+    fun fetchBRollForActiveClip(clip: ClipEntity, query: String) {
+        if (_bRollFetching.value) return
+        viewModelScope.launch {
+            _bRollFetching.value = true
+            _bRollStatus.value = "Searching Pexels / Pixabay..."
+            val runDir = Phase2PipelineRunner.getRunDir(getApplication(), clip.runId)
+            val bRollDir = File(runDir, "broll")
+            val res = com.example.core.render.BRollFetcher.fetchBRoll(
+                query = query,
+                destDir = bRollDir,
+                pexelsKey = settings.value.pexelsKey,
+                pixabayKey = settings.value.pixabayKey
+            )
+            res.onSuccess { bRoll ->
+                val updated = _activeClipEdits.value.copy(
+                    bRollQuery = query,
+                    bRollPath = bRoll.file.absolutePath
+                )
+                updateActiveClipEdits(clip, updated)
+                _bRollStatus.value = "Loaded from ${bRoll.source} (${bRoll.credit})."
+            }.onFailure { err ->
+                _bRollStatus.value = err.message ?: "B-roll fetch failed."
+            }
+            _bRollFetching.value = false
+        }
     }
 
     fun renderClip(
         clip: ClipEntity,
         captionPreset: String = "bold",
-        aspectRatio: String = "9:16"
+        aspectRatio: String = "9:16",
+        editOptionsOverride: com.example.data.model.ClipEditOptions? = null
     ) {
         if (_renderingClipId.value != null) return
         viewModelScope.launch {
@@ -398,6 +529,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else emptyList()
 
             val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
+            val opts = editOptionsOverride ?: com.example.data.model.ClipEditOptions.loadForClip(clipsOutDir, clip.id)
+                .copy(captionPreset = captionPreset, aspectRatio = aspectRatio)
+            com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, opts)
+
             val result = ClipRenderer.renderClip(
                 context = getApplication(),
                 request = RenderRequest(
@@ -408,11 +543,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     outputDir = clipsOutDir,
                     startSeconds = clip.startSeconds,
                     endSeconds = clip.endSeconds,
-                    aspectRatio = aspectRatio,
-                    captionPreset = captionPreset,
+                    aspectRatio = opts.aspectRatio,
+                    captionPreset = opts.captionPreset,
+                    captionSize = opts.captionSize,
+                    captionPlacement = opts.captionPlacement,
                     words = words,
-                    layoutMode = if (clip.layout == "auto") "auto" else clip.layout,
-                    encoderMode = settings.value.videoEncoder
+                    layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
+                    encoderMode = settings.value.videoEncoder,
+                    editOptions = opts
                 ),
                 selfTest = selfTestReport.value
             ) { pct, msg ->
@@ -426,10 +564,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         layout = outcome.layoutUsed
                     )
                 )
+                val extrasNote = if (outcome.appliedExtras.isNotEmpty()) {
+                    " • ${outcome.appliedExtras.joinToString(", ")}"
+                } else ""
                 _renderMessage.value = if (outcome.captionsBurned) {
-                    "Rendered with captions (${outcome.encoderUsed})."
+                    "Rendered with captions (${outcome.encoderUsed})$extrasNote."
                 } else {
-                    "Rendered (${outcome.encoderUsed}; captions skipped)."
+                    "Rendered (${outcome.encoderUsed}; captions skipped)$extrasNote."
                 }
             }.onFailure { err ->
                 _renderMessage.value = err.message ?: "Render failed."

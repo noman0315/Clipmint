@@ -1,0 +1,137 @@
+package com.example.data.model
+
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Non-destructive per-clip Phase 5 editing configuration.
+ * Persisted as JSON alongside the clip inside the run folder so Room schema stays stable.
+ */
+data class ClipEditOptions(
+    val trimStartSeconds: Double? = null,
+    val trimEndSeconds: Double? = null,
+    val captionPreset: String = "bold",
+    val captionSize: String = "m",
+    val captionPlacement: Double = 0.72,
+    val aspectRatio: String = "9:16",
+    val layoutMode: String = "auto",
+    val frameCropX: Float = 0.5f,
+    val webcamBoxLeft: Float = 0.68f,
+    val webcamBoxTop: Float = 0.02f,
+    val hookLine: String = "",
+    val persistentTitle: String = "",
+    val cutPauses: Boolean = false,
+    val cutFillers: Boolean = false,
+    val punchIns: Boolean = false,
+    val replayOpener: Boolean = false,
+    val showEmojis: Boolean = false,
+    val addSfx: Boolean = false,
+    val logoPath: String? = null,
+    val logoCorner: String = "top_right",
+    val musicPath: String? = null,
+    val musicVolume: Float = 0.14f,
+    val duckMusic: Boolean = true,
+    val reactionEmoji: String = "",
+    val reactionImagePath: String? = null,
+    val bRollQuery: String = "",
+    val bRollPath: String? = null,
+    val wordOverrides: Map<Int, String> = emptyMap()
+) {
+    fun toJson(): String {
+        val obj = JSONObject()
+        if (trimStartSeconds != null) obj.put("trimStartSeconds", trimStartSeconds)
+        if (trimEndSeconds != null) obj.put("trimEndSeconds", trimEndSeconds)
+        obj.put("captionPreset", captionPreset)
+        obj.put("captionSize", captionSize)
+        obj.put("captionPlacement", captionPlacement)
+        obj.put("aspectRatio", aspectRatio)
+        obj.put("layoutMode", layoutMode)
+        obj.put("frameCropX", frameCropX.toDouble())
+        obj.put("webcamBoxLeft", webcamBoxLeft.toDouble())
+        obj.put("webcamBoxTop", webcamBoxTop.toDouble())
+        obj.put("hookLine", hookLine)
+        obj.put("persistentTitle", persistentTitle)
+        obj.put("cutPauses", cutPauses)
+        obj.put("cutFillers", cutFillers)
+        obj.put("punchIns", punchIns)
+        obj.put("replayOpener", replayOpener)
+        obj.put("showEmojis", showEmojis)
+        obj.put("addSfx", addSfx)
+        if (!logoPath.isNullOrBlank()) obj.put("logoPath", logoPath)
+        obj.put("logoCorner", logoCorner)
+        if (!musicPath.isNullOrBlank()) obj.put("musicPath", musicPath)
+        obj.put("musicVolume", musicVolume.toDouble())
+        obj.put("duckMusic", duckMusic)
+        obj.put("reactionEmoji", reactionEmoji)
+        if (!reactionImagePath.isNullOrBlank()) obj.put("reactionImagePath", reactionImagePath)
+        obj.put("bRollQuery", bRollQuery)
+        if (!bRollPath.isNullOrBlank()) obj.put("bRollPath", bRollPath)
+        val overridesObj = JSONObject()
+        wordOverrides.forEach { (idx, text) -> overridesObj.put(idx.toString(), text) }
+        obj.put("wordOverrides", overridesObj)
+        return obj.toString(2)
+    }
+
+    companion object {
+        fun fromJson(raw: String): ClipEditOptions {
+            val obj = JSONObject(raw)
+            val overrides = mutableMapOf<Int, String>()
+            val overridesObj = obj.optJSONObject("wordOverrides")
+            if (overridesObj != null) {
+                val keys = overridesObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val idx = k.toIntOrNull()
+                    if (idx != null) overrides[idx] = overridesObj.optString(k, "")
+                }
+            }
+            return ClipEditOptions(
+                trimStartSeconds = if (obj.has("trimStartSeconds")) obj.optDouble("trimStartSeconds") else null,
+                trimEndSeconds = if (obj.has("trimEndSeconds")) obj.optDouble("trimEndSeconds") else null,
+                captionPreset = obj.optString("captionPreset", "bold"),
+                captionSize = obj.optString("captionSize", "m"),
+                captionPlacement = obj.optDouble("captionPlacement", 0.72),
+                aspectRatio = obj.optString("aspectRatio", "9:16"),
+                layoutMode = obj.optString("layoutMode", "auto"),
+                frameCropX = obj.optDouble("frameCropX", 0.5).toFloat(),
+                webcamBoxLeft = obj.optDouble("webcamBoxLeft", 0.68).toFloat(),
+                webcamBoxTop = obj.optDouble("webcamBoxTop", 0.02).toFloat(),
+                hookLine = obj.optString("hookLine", ""),
+                persistentTitle = obj.optString("persistentTitle", ""),
+                cutPauses = obj.optBoolean("cutPauses", false),
+                cutFillers = obj.optBoolean("cutFillers", false),
+                punchIns = obj.optBoolean("punchIns", false),
+                replayOpener = obj.optBoolean("replayOpener", false),
+                showEmojis = obj.optBoolean("showEmojis", false),
+                addSfx = obj.optBoolean("addSfx", false),
+                logoPath = obj.optString("logoPath").takeIf { it.isNotBlank() },
+                logoCorner = obj.optString("logoCorner", "top_right"),
+                musicPath = obj.optString("musicPath").takeIf { it.isNotBlank() },
+                musicVolume = obj.optDouble("musicVolume", 0.14).toFloat(),
+                duckMusic = obj.optBoolean("duckMusic", true),
+                reactionEmoji = obj.optString("reactionEmoji", ""),
+                reactionImagePath = obj.optString("reactionImagePath").takeIf { it.isNotBlank() },
+                bRollQuery = obj.optString("bRollQuery", ""),
+                bRollPath = obj.optString("bRollPath").takeIf { it.isNotBlank() },
+                wordOverrides = overrides
+            )
+        }
+
+        fun loadForClip(outputDir: File, clipId: Long): ClipEditOptions {
+            val file = File(outputDir, "clip_${clipId}_edit.json")
+            return if (file.exists()) {
+                try {
+                    fromJson(file.readText())
+                } catch (_: Exception) {
+                    ClipEditOptions()
+                }
+            } else ClipEditOptions()
+        }
+
+        fun saveForClip(outputDir: File, clipId: Long, options: ClipEditOptions) {
+            outputDir.mkdirs()
+            val file = File(outputDir, "clip_${clipId}_edit.json")
+            file.writeText(options.toJson())
+        }
+    }
+}

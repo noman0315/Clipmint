@@ -174,4 +174,49 @@ Respond with ONLY the JSON object. No markdown, no explanation.
 
 What they typed:
 $userPrompt"""
+
+    fun buildBoostPrompt(
+        clipTitle: String,
+        transcriptSnippet: String,
+        viralityReason: String
+    ): String =
+        """You are a viral short-form packaging expert for YouTube Shorts, Instagram Reels, and TikTok.
+Given this clip, create upload-ready titles, captions, descriptions, hashtags, and tags in the SAME language as the transcript.
+
+Clip title: $clipTitle
+Why it works: $viralityReason
+Transcript snippet:
+${transcriptSnippet.take(1800)}
+
+Return ONLY valid JSON (no markdown, no explanation):
+{
+  "subject": "3-6 word topic summary",
+  "youtube": {
+    "title": "punchy Shorts title under 70 chars",
+    "alt_titles": ["curiosity title", "bold claim title"],
+    "description": "2-3 short engaging sentences ending with a CTA",
+    "hashtags": ["#shorts", "#viral", "#topic"],
+    "tags": ["keyword1", "keyword2", "keyword3", "keyword4", "keyword5"],
+    "pinned_comment": "question that sparks replies",
+    "best_time_hint": "Weekday evening 6-9 PM local"
+  },
+  "reels": {
+    "title": "cover text hook (3-5 words)",
+    "alt_titles": ["alt hook 1", "alt hook 2"],
+    "description": "Instagram Reels caption with short line breaks and save/share CTA",
+    "hashtags": ["#reels", "#explore", "#topic"],
+    "tags": ["topic", "creator"],
+    "pinned_comment": "short engagement prompt",
+    "best_time_hint": "Midday 12-2 PM or 7-9 PM local"
+  },
+  "tiktok": {
+    "title": "on-screen TikTok hook (3-6 words)",
+    "alt_titles": ["alt hook 1", "alt hook 2"],
+    "description": "casual TikTok caption under 150 chars",
+    "hashtags": ["#fyp", "#tiktok", "#topic"],
+    "tags": ["topic", "viral"],
+    "pinned_comment": "spicy debate question",
+    "best_time_hint": "Evening 6-10 PM local"
+  }
+}"""
 }
