@@ -269,6 +269,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val parsedLocal = PromptParser.parseLocal(promptText, defaultClipCount)
                 .copy(numClips = defaultClipCount, aspectRatio = aspectRatio)
             val runDir = Phase2PipelineRunner.getRunDir(getApplication(), runId)
+            val sourceFile = runDir.listFiles()?.firstOrNull {
+                it.isFile && it.name.startsWith("source.") &&
+                    it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
+            }
             val rankRes = HighlightRanker.rankTranscript(
                 settings = settings.value,
                 runDir = runDir,
@@ -278,6 +282,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 userPrompt = promptText,
                 parsedOptions = parsedLocal,
                 explicitKind = explicitKind,
+                context = getApplication(),
+                sourceVideoFile = sourceFile,
                 onProgress = { msg -> _rankingStatus.value = msg }
             )
             val ranked = rankRes.getOrElse { err ->
@@ -293,10 +299,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _rankingInProgress.value = false
 
             // Step 3: Auto-render clips with selected aspect ratio & user's chosen look
-            val sourceFile = runDir.listFiles()?.firstOrNull {
-                it.isFile && it.name.startsWith("source.") &&
-                    it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
-            }
             var renderedCount = 0
             if (sourceFile != null) {
                 val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
@@ -483,7 +485,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _rankingInProgress.value = true
             _rankingStatus.value = "Starting ranking..."
             val localOptions = PromptParser.parseLocal(userPrompt, _parsedPrompt.value.numClips ?: 5)
-            val mergedOptions = if (_parsedPrompt.value.reply.isNotBlank()) _parsedPrompt.value else localOptions
+            val cached = _parsedPrompt.value
+            val mergedOptions = localOptions.copy(
+                numClips = localOptions.numClips ?: cached.numClips,
+                minClipSeconds = localOptions.minClipSeconds ?: cached.minClipSeconds,
+                maxClipSeconds = localOptions.maxClipSeconds ?: cached.maxClipSeconds,
+                aspectRatio = localOptions.aspectRatio ?: cached.aspectRatio,
+                contentKind = localOptions.contentKind ?: cached.contentKind,
+                layout = localOptions.layout ?: cached.layout,
+                captionPreset = localOptions.captionPreset ?: cached.captionPreset,
+                captionPosition = localOptions.captionPosition ?: cached.captionPosition,
+                captionSize = localOptions.captionSize ?: cached.captionSize,
+                cutPauses = localOptions.cutPauses ?: cached.cutPauses,
+                punchIns = localOptions.punchIns ?: cached.punchIns,
+                emoji = localOptions.emoji ?: cached.emoji,
+                titleOnScreen = localOptions.titleOnScreen ?: cached.titleOnScreen,
+                hookLine = localOptions.hookLine ?: cached.hookLine
+            )
             val transcript = try {
                 TranscriptJsonCodec.fromJson(transcriptFile.readText())
             } catch (e: Exception) {
@@ -492,6 +510,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val runDir = Phase2PipelineRunner.getRunDir(getApplication(), ui.runId)
+            val sourceFile = runDir.listFiles()?.firstOrNull {
+                it.isFile && it.name.startsWith("source.") &&
+                    it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
+            }
             val result = HighlightRanker.rankTranscript(
                 settings = settings.value,
                 runDir = runDir,
@@ -501,6 +523,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 userPrompt = userPrompt,
                 parsedOptions = mergedOptions,
                 explicitKind = explicitKind,
+                context = getApplication(),
+                sourceVideoFile = sourceFile,
                 onProgress = { msg -> _rankingStatus.value = msg }
             )
             result.onSuccess { ranked ->

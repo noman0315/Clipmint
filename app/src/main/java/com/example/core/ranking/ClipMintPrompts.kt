@@ -108,6 +108,9 @@ Returning fewer clips beats returning ones that fail this."""
     const val CHAT_NOTE =
         "Live chat replay markers appear as >>> CHAT SPIKE: Nx its usual pace <<<. Chat reacts 2-12s AFTER the moment, so the cause is just before the marker."
 
+    const val SCENE_NOTE =
+        "Visual scene change markers appear as >>> SCENE CUT at Xs <<<. Prefer starting and ending clips cleanly near real scene cuts and picking visually dynamic moments."
+
     fun criteriaForKind(contentType: String): String = when (contentType.lowercase()) {
         "gaming_stream", "stream" -> STREAM_VIRALITY_CRITERIA
         "vlog" -> VLOG_VIRALITY_CRITERIA
@@ -123,17 +126,19 @@ Returning fewer clips beats returning ones that fail this."""
         numClipsInstruction: String,
         durationRule: String = DEFAULT_DURATION_RULE,
         userBrief: String = "",
-        includeChatNote: Boolean = false
+        includeChatNote: Boolean = false,
+        includeSceneNote: Boolean = false
     ): String {
         val criteria = criteriaForKind(contentType)
         val briefBlock = if (userBrief.isNotBlank()) "User request: $userBrief\n" else ""
         val chatBlock = if (includeChatNote) "\n$CHAT_NOTE\n" else ""
+        val sceneBlock = if (includeSceneNote) "\n$SCENE_NOTE\n" else ""
         return """You are an elite short-form video editor who has studied thousands of viral clips on TikTok, Instagram Reels, and YouTube Shorts.
 
 $criteria
 $COLD_OPEN_RULES
 $STRANGER_TEST
-$chatBlock
+$chatBlock$sceneBlock
 Content type: $contentType | Density: $density
 ${briefBlock}Your task: identify the most viral-worthy highlights from the transcript.
 

@@ -35,8 +35,12 @@ object PromptParser {
         """\b(\d{1,3})\s*(?:clips?|shorts?|reels?|moments?|highlights?)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val secondsRangeRegex = Regex(
+        """\b(?:between\s+)?(\d{1,3})\s*(?:-|–|—|to|and|se)\s*(\d{1,3})\s*(?:sec|secs|seconds?|s)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val secondsRegex = Regex(
-        """\b(\d{1,3})\s*(?:sec|secs|seconds?)\b""",
+        """\b(\d{1,3})\s*(?:sec|secs|seconds?|s)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -79,10 +83,24 @@ object PromptParser {
         // 2. Clip count
         val numClips = clipCountRegex.find(text)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 100)
 
-        // 3. Target duration
-        val targetSec = secondsRegex.find(text)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(5, 240)
-        val minSec = targetSec?.let { (it - 5).coerceAtLeast(5) }
-        val maxSec = targetSec?.let { (it + 5).coerceAtMost(240) }
+        // 3. Target duration (supports ranges like "10 - 12 second", "10-12s", "10 to 12 sec", "10 se 12 sec")
+        val rangeMatch = if (exactRange == null) secondsRangeRegex.find(text) else null
+        val (minSec, maxSec, targetSec) = if (rangeMatch != null) {
+            val a = rangeMatch.groupValues[1].toIntOrNull()
+            val b = rangeMatch.groupValues[2].toIntOrNull()
+            if (a != null && b != null) {
+                val lo = minOf(a, b).coerceIn(3, 240)
+                val hi = maxOf(a, b).coerceIn(lo, 240)
+                Triple(lo, hi, null)
+            } else Triple(null, null, null)
+        } else {
+            val single = secondsRegex.find(text)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(3, 240)
+            Triple(
+                single?.let { (it - 2).coerceAtLeast(3) },
+                single?.let { (it + 2).coerceAtMost(240) },
+                single
+            )
+        }
 
         // 4. Aspect ratio
         val aspect = when {
@@ -119,7 +137,12 @@ object PromptParser {
             } else {
                 append("${numClips ?: defaultClipCount} clips")
                 if (kind != null) append(" ($kind)")
-                if (targetSec != null) append(", ~${targetSec}s each")
+                when {
+                    minSec != null && maxSec != null && targetSec == null ->
+                        append(", ${minSec}-${maxSec}s each")
+                    targetSec != null ->
+                        append(", ~${targetSec}s each")
+                }
                 if (aspect != null) append(", $aspect")
                 append(".")
             }

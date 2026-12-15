@@ -1,5 +1,8 @@
 package com.example.core.ranking
 
+import android.content.Context
+import com.example.core.media.SceneAnalysisResult
+import com.example.core.media.SceneDetector
 import com.example.core.media.TranscriptChunkResult
 import com.example.core.network.LlmClient
 import com.example.data.local.ClipEntity
@@ -65,11 +68,28 @@ object HighlightRanker {
         userPrompt: String,
         parsedOptions: ParsedPromptOptions,
         explicitKind: String? = null,
+        context: Context? = null,
+        sourceVideoFile: File? = null,
         onProgress: (String) -> Unit
     ): Result<List<RankedHighlight>> = withContext(Dispatchers.IO) {
-        val totalDuration = transcript.segments.lastOrNull()?.end
-            ?: transcript.words.lastOrNull()?.end
-            ?: 0.0
+        val sceneAnalysis: SceneAnalysisResult? = if (context != null && sourceVideoFile != null && sourceVideoFile.exists()) {
+            val audioFile = File(runDir, "audio.flac").takeIf { it.exists() }
+            SceneDetector.analyze(
+                context = context,
+                videoFile = sourceVideoFile,
+                runDir = runDir,
+                audioFile = audioFile,
+                processId = "rank_scene_$runId",
+                onProgress = onProgress
+            )
+        } else null
+
+        val totalDuration = max(
+            sceneAnalysis?.durationSeconds ?: 0.0,
+            transcript.segments.lastOrNull()?.end
+                ?: transcript.words.lastOrNull()?.end
+                ?: 0.0
+        )
 
         // Exact range request skips LLM ranking completely
         val exact = parsedOptions.exactRange
@@ -96,7 +116,42 @@ object HighlightRanker {
             return@withContext Result.success(listOf(single))
         }
 
+        val targetMinSec = parsedOptions.minClipSeconds?.toDouble()
+        val targetMaxSec = parsedOptions.maxClipSeconds?.toDouble()
+        val hasExplicitDuration = targetMinSec != null && targetMaxSec != null && targetMaxSec >= targetMinSec
+
         if (transcript.text.isBlank()) {
+            if (sceneAnalysis != null && sceneAnalysis.durationSeconds >= 3.0) {
+                val fallbackWindows = SceneDetector.buildSceneFallbackWindows(
+                    analysis = sceneAnalysis,
+                    targetCount = parsedOptions.numClips ?: autoClipCount(totalDuration),
+                    minSeconds = targetMinSec ?: 10.0,
+                    maxSeconds = targetMaxSec ?: 15.0
+                )
+                if (fallbackWindows.isNotEmpty()) {
+                    val visualClips = fallbackWindows.mapIndexed { idx, (s, e) ->
+                        val vScore = sceneAnalysis.visualActivityScore(s, e)
+                        RankedHighlight(
+                            rank = idx + 1,
+                            title = "Scene highlight #${idx + 1}",
+                            startSeconds = s,
+                            endSeconds = e,
+                            finalScore = vScore,
+                            hookScore = vScore,
+                            momentScore = vScore,
+                            lookScore = vScore,
+                            energyScore = 65,
+                            paceScore = 65,
+                            grade = gradeForScore(vScore),
+                            reason = "Picked from visual scene cuts (little or no speech detected).",
+                            firstLine = "",
+                            onScreen = "Detected scene transition"
+                        )
+                    }
+                    saveHighlightsCheckpoint(File(runDir, "highlights.json"), visualClips)
+                    return@withContext Result.success(visualClips)
+                }
+            }
             return@withContext Result.failure(IllegalStateException("Transcript is empty."))
         }
 
@@ -137,18 +192,20 @@ object HighlightRanker {
         val maxParallel = if (settings.primaryProvider == AiProvider.OLLAMA) 1 else 3
         val semaphore = Semaphore(maxParallel)
         val perChunkCount = max(2, (targetClipCount.toDouble() / chunks.size).toInt() + 1)
-        val durationRule = if (parsedOptions.minClipSeconds != null && parsedOptions.maxClipSeconds != null) {
-            "Duration: target ${parsedOptions.minClipSeconds}-${parsedOptions.maxClipSeconds} seconds."
+        val durationRule = if (hasExplicitDuration) {
+            "HARD DURATION REQUIREMENT: EVERY clip MUST be strictly between ${targetMinSec!!.toInt()} and ${targetMaxSec!!.toInt()} seconds long (end_time - start_time). Do NOT exceed ${targetMaxSec.toInt()}s or go below ${targetMinSec.toInt()}s."
         } else {
             ClipMintPrompts.DEFAULT_DURATION_RULE
         }
 
+        val hasSceneCuts = sceneAnalysis != null && sceneAnalysis.sceneCuts.isNotEmpty()
         val systemPrompt = ClipMintPrompts.buildHighlightSystemPrompt(
             contentType = contentType,
             density = density,
             numClipsInstruction = "Return up to $perChunkCount highlights from this transcript section.",
             durationRule = durationRule,
-            userBrief = userPrompt
+            userBrief = userPrompt,
+            includeSceneNote = hasSceneCuts
         )
 
         onProgress("Ranking ${chunks.size} transcript section(s) ($contentType)...")
@@ -162,9 +219,8 @@ object HighlightRanker {
                         if (cpFile.exists() && cpFile.length() > 10L) {
                             return@withPermit parseHighlightsJson(cpFile.readText())
                         }
-                        val formatted = segs.joinToString("\n") { s ->
-                            String.format("[%.1fs - %.1fs] %s", s.start, s.end, s.text.trim())
-                        }.take(24_000)
+                        val formatted = SceneDetector.annotateTranscriptSegments(segs, sceneAnalysis)
+                            .take(24_000)
 
                         val res = LlmClient.generateText(
                             settings = settings,
@@ -197,38 +253,97 @@ object HighlightRanker {
         }
 
         if (rawCandidates.isEmpty()) {
+            // Fallback to scene-cut windows when LLM fails on visual-heavy / sparse-speech videos
+            if (sceneAnalysis != null && sceneAnalysis.durationSeconds >= 3.0 && transcript.words.size < 40) {
+                val fallbackWindows = SceneDetector.buildSceneFallbackWindows(
+                    analysis = sceneAnalysis,
+                    targetCount = targetClipCount,
+                    minSeconds = targetMinSec ?: 10.0,
+                    maxSeconds = targetMaxSec ?: 15.0
+                )
+                if (fallbackWindows.isNotEmpty()) {
+                    val visualClips = fallbackWindows.mapIndexed { idx, (s, e) ->
+                        val vScore = sceneAnalysis.visualActivityScore(s, e)
+                        RankedHighlight(
+                            rank = idx + 1,
+                            title = "Visual moment #${idx + 1}",
+                            startSeconds = s,
+                            endSeconds = e,
+                            finalScore = vScore,
+                            hookScore = vScore,
+                            momentScore = vScore,
+                            lookScore = vScore,
+                            energyScore = 65,
+                            paceScore = 65,
+                            grade = gradeForScore(vScore),
+                            reason = "Picked from visual scene cuts.",
+                            firstLine = "",
+                            onScreen = "Scene transition"
+                        )
+                    }
+                    saveHighlightsCheckpoint(File(runDir, "highlights.json"), visualClips)
+                    return@withContext Result.success(visualClips)
+                }
+            }
             val detail = lastErrorRef.get()
                 ?: "AI did not return valid highlight candidates. Check your API key or model ID."
             return@withContext Result.failure(IllegalStateException(detail))
         }
 
-        // 3. Snap boundaries, compute measured signals, combine scores
+        // 3. Snap boundaries to words + scene cuts, strictly enforce requested duration, combine scores
         val scored = rawCandidates.map { cand ->
-            val snappedStart = snapStartToWord(cand.firstLine, cand.startSeconds, transcript)
-            val snappedEnd = snapEndToSentence(cand.endSeconds, snappedStart, transcript, totalDuration)
-            val duration = (snappedEnd - snappedStart).coerceAtLeast(1.0)
+            val wordStart = snapStartToWord(cand.firstLine, cand.startSeconds, transcript)
+            val sceneAwareStart = sceneAnalysis?.nearestCut(wordStart, maxDelta = 0.7)
+                ?: sceneAnalysis?.nearestSilenceEnd(wordStart, maxDelta = 0.6)
+                ?: wordStart
+            val snappedStart = sceneAwareStart.coerceIn(0.0, max(0.0, totalDuration - 1.0))
 
-            val sliceWords = transcript.words.filter { it.start >= snappedStart && it.end <= snappedEnd }
+            val rawEnd = snapEndToSentence(cand.endSeconds, snappedStart, transcript, totalDuration)
+            val (finalStart, finalEnd) = if (hasExplicitDuration) {
+                enforceDurationBounds(
+                    start = snappedStart,
+                    end = rawEnd,
+                    minSeconds = targetMinSec!!,
+                    maxSeconds = targetMaxSec!!,
+                    totalDuration = totalDuration,
+                    sceneAnalysis = sceneAnalysis,
+                    transcript = transcript
+                )
+            } else {
+                val sceneEnd = sceneAnalysis?.nearestCut(rawEnd, maxDelta = 0.8)
+                    ?.takeIf { it - snappedStart >= 4.0 }
+                    ?: rawEnd
+                snappedStart to sceneEnd.coerceIn(min(totalDuration, snappedStart + 4.0), totalDuration)
+            }
+            val duration = (finalEnd - finalStart).coerceAtLeast(1.0)
+
+            val sliceWords = transcript.words.filter { it.start >= finalStart && it.end <= finalEnd }
             val kwScore = keywordDensityScore(sliceWords.map { it.word })
             val paceWps = sliceWords.size / duration
             val paceScore = ((paceWps / 3.4) * 100.0).toInt().coerceIn(25, 100)
-            val silenceScore = silenceGapBeforePeakScore(snappedStart, transcript)
-            val energyScore = ((kwScore * 0.6) + (paceScore * 0.4)).toInt().coerceIn(0, 100)
+            val silenceScore = silenceGapBeforePeakScore(finalStart, transcript)
+            val visualScore = sceneAnalysis?.visualActivityScore(finalStart, finalEnd)
+                ?: if (cand.onScreen.isNotBlank()) 75 else 60
+            val energyScore = ((kwScore * 0.5) + (paceScore * 0.3) + (visualScore * 0.2)).toInt().coerceIn(0, 100)
 
             val modelCombined = (cand.score * (1.0 - HOOK_WEIGHT)) + (cand.hookScore * HOOK_WEIGHT)
-            val signalScore = (kwScore * 0.45) + (paceScore * 0.35) + (silenceScore * 0.20)
+            val signalScore = if (sceneAnalysis != null && sceneAnalysis.sceneCuts.isNotEmpty()) {
+                (kwScore * 0.30) + (paceScore * 0.25) + (silenceScore * 0.15) + (visualScore * 0.30)
+            } else {
+                (kwScore * 0.45) + (paceScore * 0.35) + (silenceScore * 0.20)
+            }
             val finalScore = ((modelCombined * MODEL_WEIGHT) + (signalScore * SIGNAL_WEIGHT))
                 .toInt().coerceIn(0, 100)
 
             RankedHighlight(
                 rank = 0,
                 title = cand.title.ifBlank { "Highlight moment" },
-                startSeconds = snappedStart,
-                endSeconds = snappedEnd,
+                startSeconds = finalStart,
+                endSeconds = finalEnd,
                 finalScore = finalScore,
                 hookScore = cand.hookScore.coerceIn(0, 100),
                 momentScore = cand.score.coerceIn(0, 100),
-                lookScore = if (cand.onScreen.isNotBlank()) 75 else 60,
+                lookScore = visualScore,
                 energyScore = energyScore,
                 paceScore = paceScore,
                 grade = gradeForScore(finalScore),
@@ -307,6 +422,58 @@ object HighlightRanker {
             .filter { it.end >= clampedEnd - 1.5 && it.end <= clampedEnd + 2.5 }
             .firstOrNull { it.word.endsWith(".") || it.word.endsWith("!") || it.word.endsWith("?") }
         return (sentenceEnd?.end ?: clampedEnd).coerceAtMost(max(startSeconds + 4.0, maxDuration))
+    }
+
+    /**
+     * Strictly keeps a clip inside [minSeconds, maxSeconds], preferring clean
+     * scene cuts, silence boundaries, or sentence endings within that exact window.
+     */
+    fun enforceDurationBounds(
+        start: Double,
+        end: Double,
+        minSeconds: Double,
+        maxSeconds: Double,
+        totalDuration: Double,
+        sceneAnalysis: SceneAnalysisResult? = null,
+        transcript: TranscriptChunkResult? = null
+    ): Pair<Double, Double> {
+        val safeTotal = max(totalDuration, 1.0)
+        val safeMin = minSeconds.coerceIn(1.0, safeTotal)
+        val safeMax = maxSeconds.coerceIn(safeMin, safeTotal)
+        val clampedStart = start.coerceIn(0.0, max(0.0, safeTotal - safeMin))
+        val curDur = (end - clampedStart).coerceAtLeast(0.0)
+        if (curDur in safeMin..safeMax) return clampedStart to (clampedStart + curDur)
+
+        val windowLow = clampedStart + safeMin
+        val windowHigh = min(safeTotal, clampedStart + safeMax)
+
+        // Prefer a scene cut inside the exact requested [min, max] window
+        val cutEnd = sceneAnalysis?.sceneCuts
+            ?.filter { it in windowLow..windowHigh }
+            ?.minByOrNull { kotlin.math.abs(it - (clampedStart + (safeMin + safeMax) / 2.0)) }
+        if (cutEnd != null) return clampedStart to cutEnd
+
+        // Next prefer a sentence ending inside [min, max]
+        val sentenceEnd = transcript?.words
+            ?.filter { it.end in windowLow..windowHigh }
+            ?.lastOrNull { it.word.endsWith(".") || it.word.endsWith("!") || it.word.endsWith("?") }
+            ?.end
+        if (sentenceEnd != null) return clampedStart to sentenceEnd
+
+        // Next prefer a silence start inside [min, max]
+        val silenceEnd = sceneAnalysis?.silences
+            ?.map { it.start }
+            ?.filter { it in windowLow..windowHigh }
+            ?.lastOrNull()
+        if (silenceEnd != null) return clampedStart to silenceEnd
+
+        // Hard clamp into [min, max]
+        val targetEnd = if (curDur > safeMax) {
+            windowHigh
+        } else {
+            min(safeTotal, clampedStart + safeMin)
+        }
+        return clampedStart to targetEnd
     }
 
     fun deduplicate(sorted: List<RankedHighlight>): List<RankedHighlight> {
