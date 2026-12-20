@@ -263,6 +263,7 @@ object MediaEngineManager {
         args: List<String>,
         processId: String,
         totalDurationSeconds: Double? = null,
+        timeoutSeconds: Long = 240L,
         onProgress: (percent: Int, rawLine: String) -> Unit = { _, _ -> }
     ): FfmpegResult = withContext(Dispatchers.IO) {
         val binary = locateFfmpegBinary(context)
@@ -275,6 +276,9 @@ object MediaEngineManager {
 
         val outputBuffer = StringBuilder()
         var process: Process? = null
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+        val watchdog: java.util.Timer? = null
+        var timer: java.util.Timer? = watchdog
         try {
             val pb = ProcessBuilder(command).redirectErrorStream(true)
             val env = pb.environment()
@@ -282,14 +286,30 @@ object MediaEngineManager {
             env["HOME"] = context.cacheDir.absolutePath
             env["TMPDIR"] = context.cacheDir.absolutePath
             process = pb.start()
-            activeProcesses[processId] = process
+            val startedProcess = process
+            activeProcesses[processId] = startedProcess
 
-            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+            if (timeoutSeconds > 0L) {
+                timer = java.util.Timer("ffmpeg_watchdog_$processId", true).apply {
+                    schedule(object : java.util.TimerTask() {
+                        override fun run() {
+                            timedOut.set(true)
+                            try {
+                                startedProcess.destroyForcibly()
+                            } catch (_: Throwable) {
+                                // Ignore
+                            }
+                        }
+                    }, timeoutSeconds * 1000L)
+                }
+            }
+
+            BufferedReader(InputStreamReader(startedProcess.inputStream)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
                     val safeLine = line ?: continue
                     if (outputBuffer.length < 32000) {
-                        outputBuffer.appendLine(safeLine)
+                        outputBuffer.appendLine(safeLine.take(512))
                     }
                     if (totalDurationSeconds != null && totalDurationSeconds > 0.0) {
                         parseTimeSeconds(safeLine)?.let { secs ->
@@ -299,20 +319,38 @@ object MediaEngineManager {
                     }
                 }
             }
-            val code = process.waitFor()
+            val code = startedProcess.waitFor()
             val wasCancelled = !activeProcesses.containsKey(processId)
-            FfmpegResult(code, outputBuffer.toString().trim(), cancelled = wasCancelled)
-        } catch (e: Exception) {
-            FfmpegResult(-1, e.message ?: "FFmpeg execution failed.")
+            val outText = if (timedOut.get()) {
+                "FFmpeg timed out after ${timeoutSeconds}s. ${outputBuffer.toString().take(400)}"
+            } else {
+                outputBuffer.toString().trim()
+            }
+            FfmpegResult(if (timedOut.get()) -2 else code, outText, cancelled = wasCancelled && !timedOut.get())
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) {
+                try { process?.destroyForcibly() } catch (_: Throwable) {}
+                throw t
+            }
+            FfmpegResult(-1, t.message ?: "FFmpeg execution failed (${t.javaClass.simpleName}).")
         } finally {
+            try { timer?.cancel() } catch (_: Throwable) {}
             activeProcesses.remove(processId)
-            process?.destroy()
+            try {
+                if (process?.isAlive == true) process.destroyForcibly()
+            } catch (_: Throwable) {
+                // Ignore
+            }
         }
     }
 
     fun cancelFfmpeg(processId: String): Boolean {
         val proc = activeProcesses.remove(processId) ?: return false
-        proc.destroy()
+        try {
+            proc.destroyForcibly()
+        } catch (_: Throwable) {
+            try { proc.destroy() } catch (_: Throwable) {}
+        }
         return true
     }
 

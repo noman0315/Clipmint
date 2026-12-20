@@ -222,8 +222,8 @@ class MainActivity : ComponentActivity() {
                                         onClearChannelVideos = viewModel::clearChannelVideos,
                                         onImportCookies = viewModel::importCookies,
                                         onIsMeteredNetwork = viewModel::isMeteredNetwork,
-                                        onStartRun = { src, isLocal, quality, lang ->
-                                            viewModel.startPhase2Run(src, isLocal, quality, lang)
+                                        onStartRun = { src, isLocal, quality, lang, srtUri ->
+                                            viewModel.startPhase2Run(src, isLocal, quality, lang, customSrtUri = srtUri)
                                         },
                                         onResumeRun = viewModel::resumeUnfinishedRun,
                                         onStopRun = viewModel::stopActiveRun,
@@ -253,7 +253,7 @@ class MainActivity : ComponentActivity() {
                                                 restoreState = true
                                             }
                                         },
-                                        onGenerateShorts = { src, isLocal, quality, lang, prompt, kind, ratio, count, defaultLook ->
+                                        onGenerateShorts = { src, isLocal, quality, lang, prompt, kind, ratio, count, defaultLook, srtUri ->
                                             viewModel.generateShortsEndToEnd(
                                                 sourceInput = src,
                                                 isLocalUri = isLocal,
@@ -263,7 +263,8 @@ class MainActivity : ComponentActivity() {
                                                 explicitKind = kind,
                                                 aspectRatio = ratio,
                                                 defaultClipCount = count,
-                                                defaultEditOptions = defaultLook
+                                                defaultEditOptions = defaultLook,
+                                                customSrtUri = srtUri
                                             ) {
                                                 navController.navigate(Routes.CLIPS) {
                                                     popUpTo(navController.graph.findStartDestination().id) {
@@ -291,7 +292,8 @@ class MainActivity : ComponentActivity() {
                                             viewModel.openBoostForClip(clip)
                                         },
                                         onSaveToGallery = viewModel::saveClipToGallery,
-                                        onDeleteClip = viewModel::deleteClip
+                                        onDeleteClip = viewModel::deleteClip,
+                                        onRenderAllPending = viewModel::renderPendingClips
                                     )
                                 }
                                 composable(Routes.PLAYER) {

@@ -81,7 +81,8 @@ fun ClipsScreen(
     onPlayClip: (ClipEntity) -> Unit,
     onBoostClip: (ClipEntity) -> Unit,
     onSaveToGallery: (ClipEntity, (String) -> Unit) -> Unit,
-    onDeleteClip: (ClipEntity) -> Unit
+    onDeleteClip: (ClipEntity) -> Unit,
+    onRenderAllPending: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
@@ -180,6 +181,26 @@ fun ClipsScreen(
                             selected = sortMode == mode,
                             onClick = { sortMode = mode },
                             label = { Text(mode.label) }
+                        )
+                    }
+                }
+                val pendingCount = remember(clips) {
+                    clips.count { it.filePath.isBlank() || !File(it.filePath).exists() }
+                }
+                if (pendingCount > 0) {
+                    Button(
+                        onClick = onRenderAllPending,
+                        enabled = renderingClipId == null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("clips_render_pending_button")
+                    ) {
+                        Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (renderingClipId != null) "Rendering pending clips..."
+                            else "Render pending ($pendingCount)"
                         )
                     }
                 }

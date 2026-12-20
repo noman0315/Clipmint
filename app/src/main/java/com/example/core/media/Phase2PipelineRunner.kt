@@ -62,6 +62,7 @@ object Phase2PipelineRunner {
         language: SpokenLanguage,
         settings: AppSettings,
         isStopped: () -> Boolean,
+        customSrtUri: String? = null,
         onUiUpdate: (PipelineProgressUi) -> Unit
     ) = withContext(Dispatchers.IO) {
         val startTimeMs = System.currentTimeMillis()
@@ -211,6 +212,48 @@ object Phase2PipelineRunner {
             sourcePath = downloaded.videoFile.absolutePath
             liveChatPath = downloaded.liveChatFile?.absolutePath
             if (liveChatPath != null) log("Live chat replay saved.")
+
+            // Optional fast path: user supplied matching .SRT / .VTT subtitles -> skip FFmpeg audio & Whisper!
+            if (!customSrtUri.isNullOrBlank()) {
+                log("Stage 2: Parsing attached .SRT / .VTT subtitle file (skipping Whisper)")
+                emit("transcribing", 70, "Importing your .SRT / .VTT subtitles (skipping Whisper)...")
+                val srtRes = SrtParser.readSubtitleFromUri(
+                    context = context,
+                    uri = Uri.parse(customSrtUri),
+                    languageCode = language.code
+                )
+                val parsed = srtRes.getOrElse { err ->
+                    val msg = err.message ?: "Invalid subtitle file."
+                    log("Subtitle import failed: $msg")
+                    emit("failed", 70, "Invalid .SRT / .VTT file", error = msg, isActive = false)
+                    PipelineForegroundService.finish(context, "ClipMint failed", msg)
+                    return@withContext
+                }
+                val videoDur = AudioProcessor.getMediaDurationSeconds(downloaded.videoFile)
+                val subEnd = parsed.segments.lastOrNull()?.end ?: 0.0
+                if (videoDur > 10.0 && subEnd > 0.0 && kotlin.math.abs(videoDur - subEnd) > videoDur * 0.65) {
+                    log("Note: Subtitle ends at ${subEnd.toInt()}s while video is ${videoDur.toInt()}s.")
+                }
+                val finalTranscriptFile = File(runDir, "transcript.json")
+                finalTranscriptFile.writeText(TranscriptJsonCodec.toJson(parsed))
+                log("Imported ${parsed.segments.size} cue(s) / ${parsed.words.size} word(s) from subtitle file.")
+                emit(
+                    stage = "done",
+                    percent = 100,
+                    message = "Ready from .SRT (${parsed.words.size} words • skipped Whisper)",
+                    transcriptPreview = parsed.text.take(600),
+                    transcriptWords = parsed.words.size,
+                    transcriptLang = parsed.language,
+                    transcriptPath = finalTranscriptFile.absolutePath,
+                    isActive = false
+                )
+                PipelineForegroundService.finish(
+                    context,
+                    "ClipMint subtitles imported",
+                    "$currentTitle (${parsed.words.size} words)"
+                )
+                return@withContext
+            }
 
             // 2. EXTRACTING AUDIO
             val audioFile = File(runDir, "audio.flac")

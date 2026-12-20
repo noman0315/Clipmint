@@ -174,7 +174,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isLocalUri: Boolean,
         quality: VideoQuality,
         language: SpokenLanguage,
-        existingRunId: Long? = null
+        existingRunId: Long? = null,
+        customSrtUri: String? = null
     ) {
         if (pipelineJob?.isActive == true) return
         pipelineStopped = false
@@ -200,6 +201,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 language = language,
                 settings = settings.value,
                 isStopped = { pipelineStopped },
+                customSrtUri = customSrtUri,
                 onUiUpdate = { ui -> _pipelineState.value = ui }
             )
         }
@@ -217,116 +219,281 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         promptText: String,
         explicitKind: String?,
         aspectRatio: String,
-        defaultClipCount: Int,
+        defaultClipCount: Int?,
         defaultEditOptions: com.example.data.model.ClipEditOptions? = null,
+        customSrtUri: String? = null,
         onComplete: (Int) -> Unit = {}
     ) {
         if (pipelineJob?.isActive == true) return
         pipelineStopped = false
         pipelineJob = viewModelScope.launch {
-            _rankingStatus.value = "Step 1/4: Fetching & transcribing..."
-            val runId = app.database.clipRunDao().upsertRun(
-                ClipRunEntity(
-                    title = if (isLocalUri) "Local video" else "YouTube video",
-                    sourceUri = sourceInput,
-                    sourceIsUrl = !isLocalUri,
-                    status = "queued",
-                    progressPercent = 0,
-                    stageMessage = "Starting Generate Shorts...",
-                    profileId = settings.value.activeProfileId
+            val appCtx = getApplication<android.app.Application>()
+            try {
+                _rankingStatus.value = if (!customSrtUri.isNullOrBlank()) {
+                    "Step 1/3: Fetching video & reading .SRT..."
+                } else {
+                    "Step 1/4: Fetching & transcribing..."
+                }
+                val runId = app.database.clipRunDao().upsertRun(
+                    ClipRunEntity(
+                        title = if (isLocalUri) "Local video" else "YouTube video",
+                        sourceUri = sourceInput,
+                        sourceIsUrl = !isLocalUri,
+                        status = "queued",
+                        progressPercent = 0,
+                        stageMessage = "Starting Generate Shorts...",
+                        profileId = settings.value.activeProfileId
+                    )
                 )
-            )
-            Phase2PipelineRunner.run(
-                context = getApplication(),
-                runDao = app.database.clipRunDao(),
-                runId = runId,
-                sourceInput = sourceInput,
-                isLocalUri = isLocalUri,
-                quality = quality,
-                language = language,
-                settings = settings.value,
-                isStopped = { pipelineStopped },
-                onUiUpdate = { ui -> _pipelineState.value = ui }
-            )
+                Phase2PipelineRunner.run(
+                    context = appCtx,
+                    runDao = app.database.clipRunDao(),
+                    runId = runId,
+                    sourceInput = sourceInput,
+                    isLocalUri = isLocalUri,
+                    quality = quality,
+                    language = language,
+                    settings = settings.value,
+                    isStopped = { pipelineStopped },
+                    customSrtUri = customSrtUri,
+                    onUiUpdate = { ui -> _pipelineState.value = ui }
+                )
 
-            val doneUi = _pipelineState.value
-            if (pipelineStopped || doneUi.stage != "done" || doneUi.transcriptPath == null) {
-                _rankingStatus.value = doneUi.errorMessage ?: "Pipeline stopped before ranking."
-                return@launch
-            }
+                val doneUi = _pipelineState.value
+                if (pipelineStopped || doneUi.stage != "done" || doneUi.transcriptPath == null) {
+                    _rankingStatus.value = doneUi.errorMessage ?: "Pipeline stopped before ranking."
+                    return@launch
+                }
 
-            // Step 2: Rank highlights using selected defaultClipCount and prompt
-            _rankingInProgress.value = true
-            _rankingStatus.value = "Step 3/4: Ranking $defaultClipCount highlight(s)..."
-            val transcriptFile = File(doneUi.transcriptPath)
-            val transcript = try {
-                TranscriptJsonCodec.fromJson(transcriptFile.readText())
-            } catch (e: Exception) {
-                _rankingStatus.value = "Failed to read transcript: ${e.message}"
+                // Re-start foreground service with WakeLock for Steps 3 & 4 so Android won't kill the app during heavy FFmpeg renders
+                com.example.core.media.PipelineForegroundService.start(
+                    appCtx,
+                    "ClipMint • Ranking & Rendering",
+                    "Analyzing scenes & ranking highlights..."
+                )
+
+                // Step 2: Rank highlights (Custom = use prompt's count or auto)
+                _rankingInProgress.value = true
+                val parsedBase = PromptParser.parseLocal(promptText, defaultClipCount ?: 5)
+                val parsedLocal = if (defaultClipCount != null) {
+                    parsedBase.copy(numClips = defaultClipCount, aspectRatio = aspectRatio)
+                } else {
+                    parsedBase.copy(aspectRatio = aspectRatio)
+                }
+                val countDesc = parsedLocal.numClips?.toString() ?: "auto"
+                _rankingStatus.value = "Step 3/4: Ranking $countDesc highlight(s)..."
+                val transcriptFile = File(doneUi.transcriptPath)
+                val transcript = try {
+                    TranscriptJsonCodec.fromJson(transcriptFile.readText())
+                } catch (e: Exception) {
+                    _rankingStatus.value = "Failed to read transcript: ${e.message}"
+                    _rankingInProgress.value = false
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint failed", "Could not read transcript.")
+                    return@launch
+                }
+                val runDir = Phase2PipelineRunner.getRunDir(appCtx, runId)
+                val sourceFile = runDir.listFiles()?.firstOrNull {
+                    it.isFile && it.name.startsWith("source.") &&
+                        it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
+                }
+                val rankRes = HighlightRanker.rankTranscript(
+                    settings = settings.value,
+                    runDir = runDir,
+                    runId = runId,
+                    videoTitle = doneUi.title.ifBlank { "Video" },
+                    transcript = transcript,
+                    userPrompt = promptText,
+                    parsedOptions = parsedLocal,
+                    explicitKind = explicitKind,
+                    context = appCtx,
+                    sourceVideoFile = sourceFile,
+                    onProgress = { msg ->
+                        _rankingStatus.value = msg
+                        com.example.core.media.PipelineForegroundService.update(appCtx, "ClipMint • Ranking", msg, 10)
+                    }
+                )
+                val ranked = rankRes.getOrElse { err ->
+                    _rankingStatus.value = err.message ?: "Ranking failed."
+                    _rankingInProgress.value = false
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint ranking failed", err.message ?: "Error")
+                    return@launch
+                }
+
+                val savedEntities = HighlightRanker.toClipEntities(runId, ranked).map { entity ->
+                    val id = app.database.clipDao().upsertClip(entity)
+                    entity.copy(id = id)
+                }
                 _rankingInProgress.value = false
-                return@launch
-            }
-            val parsedLocal = PromptParser.parseLocal(promptText, defaultClipCount)
-                .copy(numClips = defaultClipCount, aspectRatio = aspectRatio)
-            val runDir = Phase2PipelineRunner.getRunDir(getApplication(), runId)
-            val sourceFile = runDir.listFiles()?.firstOrNull {
-                it.isFile && it.name.startsWith("source.") &&
-                    it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
-            }
-            val rankRes = HighlightRanker.rankTranscript(
-                settings = settings.value,
-                runDir = runDir,
-                runId = runId,
-                videoTitle = doneUi.title.ifBlank { "Video" },
-                transcript = transcript,
-                userPrompt = promptText,
-                parsedOptions = parsedLocal,
-                explicitKind = explicitKind,
-                context = getApplication(),
-                sourceVideoFile = sourceFile,
-                onProgress = { msg -> _rankingStatus.value = msg }
-            )
-            val ranked = rankRes.getOrElse { err ->
-                _rankingStatus.value = err.message ?: "Ranking failed."
+
+                // Step 3: Auto-render ALL ranked clips with safe per-clip isolation & MediaCodec cooldown
+                var renderedCount = 0
+                var lastRenderErr: String? = null
+                if (sourceFile != null) {
+                    val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
+                    val activeProfile = channelProfiles.value.firstOrNull { it.id == settings.value.activeProfileId }
+                    val defaultPreset = activeProfile?.defaultCaptionPreset ?: "bold"
+                    val defaultCorner = activeProfile?.logoCorner ?: "top_right"
+
+                    for ((idx, clip) in savedEntities.withIndex()) {
+                        if (pipelineStopped) break
+                        _renderingClipId.value = clip.id
+                        val stepMsg = "Step 4/4: Rendering clip ${idx + 1}/${savedEntities.size} ($aspectRatio)..."
+                        _rankingStatus.value = stepMsg
+                        com.example.core.media.PipelineForegroundService.update(
+                            appCtx,
+                            "ClipMint • Rendering (${idx + 1}/${savedEntities.size})",
+                            clip.title,
+                            ((idx.toDouble() / savedEntities.size.coerceAtLeast(1)) * 100).toInt()
+                        )
+
+                        val opts = (defaultEditOptions ?: com.example.data.model.ClipEditOptions(
+                            captionPreset = defaultPreset,
+                            aspectRatio = aspectRatio,
+                            logoCorner = defaultCorner,
+                            cutPauses = true,
+                            punchIns = true,
+                            showEmojis = true,
+                            addSfx = true,
+                            useCustomSfxAuto = true,
+                            musicLevel = "medium"
+                        )).copy(
+                            aspectRatio = aspectRatio,
+                            logoCorner = defaultCorner
+                        )
+                        com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, opts)
+
+                        // Slice words to this clip only to avoid passing thousands of words into FFmpeg/ASS
+                        val clipWords = transcript.words.filter { w ->
+                            w.end >= (clip.startSeconds - 1.0) && w.start <= (clip.endSeconds + 1.0)
+                        }
+
+                        val renderRes = ClipRenderer.renderClip(
+                            context = appCtx,
+                            request = RenderRequest(
+                                clipId = clip.id,
+                                rank = clip.rank,
+                                title = clip.title,
+                                sourceVideo = sourceFile,
+                                outputDir = clipsOutDir,
+                                startSeconds = clip.startSeconds,
+                                endSeconds = clip.endSeconds,
+                                aspectRatio = opts.aspectRatio,
+                                captionPreset = opts.captionPreset,
+                                captionSize = opts.captionSize,
+                                captionPlacement = opts.captionPlacement,
+                                words = clipWords,
+                                layoutMode = clip.layout,
+                                encoderMode = settings.value.videoEncoder,
+                                editOptions = opts
+                            ),
+                            selfTest = selfTestReport.value
+                        ) { pct, msg ->
+                            _renderMessage.value = "Clip ${idx + 1}/${savedEntities.size}: $msg ($pct%)"
+                        }
+                        renderRes.onSuccess { outcome ->
+                            app.database.clipDao().upsertClip(
+                                clip.copy(
+                                    filePath = outcome.outputFile.absolutePath,
+                                    layout = outcome.layoutUsed
+                                )
+                            )
+                            renderedCount++
+                        }.onFailure { err ->
+                            lastRenderErr = "Clip #${clip.rank}: ${err.message}"
+                            _renderMessage.value = lastRenderErr
+                        }
+
+                        // Let hardware MediaCodec cleanly release buffers between clips
+                        if (idx < savedEntities.lastIndex) {
+                            kotlinx.coroutines.delay(300L)
+                        }
+                    }
+                    _renderingClipId.value = null
+                }
+
+                val summary = if (lastRenderErr != null && renderedCount < savedEntities.size) {
+                    "Done: $renderedCount/${savedEntities.size} rendered (tap 'Render pending' in Your Clips to retry). $lastRenderErr"
+                } else {
+                    "Done! $renderedCount/${savedEntities.size} Short(s) ready in Your Clips."
+                }
+                _rankingStatus.value = summary
+                com.example.core.media.PipelineForegroundService.finish(
+                    appCtx,
+                    "ClipMint ready",
+                    "$renderedCount/${savedEntities.size} Short(s) rendered."
+                )
+                onComplete(renderedCount)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                _renderingClipId.value = null
                 _rankingInProgress.value = false
-                return@launch
+                com.example.core.media.PipelineForegroundService.stop(appCtx)
+                throw ce
+            } catch (t: Throwable) {
+                _renderingClipId.value = null
+                _rankingInProgress.value = false
+                val msg = "Unexpected error (${t.javaClass.simpleName}): ${t.message ?: "unknown"}"
+                _rankingStatus.value = msg
+                _renderMessage.value = msg
+                com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint failed", msg)
             }
+        }
+    }
 
-            val savedEntities = HighlightRanker.toClipEntities(runId, ranked).map { entity ->
-                val id = app.database.clipDao().upsertClip(entity)
-                entity.copy(id = id)
-            }
-            _rankingInProgress.value = false
+    /**
+     * Renders all unrendered clips in Your Clips sequentially inside a foreground service
+     * so users can finish remaining clips without re-downloading or re-transcribing.
+     */
+    fun renderPendingClips() {
+        if (_renderingClipId.value != null || pipelineJob?.isActive == true) return
+        val pending = clips.value.filter { it.filePath.isBlank() || !File(it.filePath).exists() }
+            .sortedWith(compareBy({ it.runId }, { it.rank }))
+        if (pending.isEmpty()) return
 
-            // Step 3: Auto-render clips with selected aspect ratio & user's chosen look
-            var renderedCount = 0
-            if (sourceFile != null) {
-                val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
-                val activeProfile = channelProfiles.value.firstOrNull { it.id == settings.value.activeProfileId }
-                val defaultPreset = activeProfile?.defaultCaptionPreset ?: "bold"
-                val defaultCorner = activeProfile?.logoCorner ?: "top_right"
-
-                for (clip in savedEntities) {
+        pipelineStopped = false
+        pipelineJob = viewModelScope.launch {
+            val appCtx = getApplication<android.app.Application>()
+            var done = 0
+            var lastErr: String? = null
+            com.example.core.media.PipelineForegroundService.start(
+                appCtx,
+                "ClipMint • Rendering pending",
+                "Preparing ${pending.size} clip(s)..."
+            )
+            try {
+                for ((idx, clip) in pending.withIndex()) {
                     if (pipelineStopped) break
                     _renderingClipId.value = clip.id
-                    _rankingStatus.value = "Step 4/4: Rendering clip ${clip.rank}/${savedEntities.size} ($aspectRatio)..."
-                    val opts = (defaultEditOptions ?: com.example.data.model.ClipEditOptions(
-                        captionPreset = defaultPreset,
-                        aspectRatio = aspectRatio,
-                        logoCorner = defaultCorner,
-                        cutPauses = true,
-                        punchIns = true,
-                        showEmojis = true,
-                        addSfx = true,
-                        useCustomSfxAuto = true,
-                        musicLevel = "medium"
-                    )).copy(
-                        aspectRatio = aspectRatio,
-                        logoCorner = defaultCorner
+                    _renderMessage.value = "Rendering pending ${idx + 1}/${pending.size}: ${clip.title}"
+                    com.example.core.media.PipelineForegroundService.update(
+                        appCtx,
+                        "ClipMint • Rendering (${idx + 1}/${pending.size})",
+                        clip.title,
+                        ((idx.toDouble() / pending.size) * 100).toInt()
                     )
-                    com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, opts)
-                    val renderRes = ClipRenderer.renderClip(
-                        context = getApplication(),
+                    val runDir = Phase2PipelineRunner.getRunDir(appCtx, clip.runId)
+                    val sourceFile = runDir.listFiles()?.firstOrNull {
+                        it.isFile && it.name.startsWith("source.") &&
+                            it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
+                    }
+                    if (sourceFile == null) {
+                        lastErr = "Source video missing for clip #${clip.rank}."
+                        continue
+                    }
+                    val transcriptFile = File(runDir, "transcript.json")
+                    val words = if (transcriptFile.exists()) {
+                        try {
+                            TranscriptJsonCodec.fromJson(transcriptFile.readText()).words.filter { w ->
+                                w.end >= (clip.startSeconds - 1.0) && w.start <= (clip.endSeconds + 1.0)
+                            }
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    } else emptyList()
+                    val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
+                    val opts = com.example.data.model.ClipEditOptions.loadForClip(clipsOutDir, clip.id)
+
+                    val res = ClipRenderer.renderClip(
+                        context = appCtx,
                         request = RenderRequest(
                             clipId = clip.id,
                             rank = clip.rank,
@@ -339,30 +506,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             captionPreset = opts.captionPreset,
                             captionSize = opts.captionSize,
                             captionPlacement = opts.captionPlacement,
-                            words = transcript.words,
-                            layoutMode = clip.layout,
+                            words = words,
+                            layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
                             encoderMode = settings.value.videoEncoder,
                             editOptions = opts
                         ),
                         selfTest = selfTestReport.value
                     ) { pct, msg ->
-                        _renderMessage.value = "$msg ($pct%)"
+                        _renderMessage.value = "Pending ${idx + 1}/${pending.size}: $msg ($pct%)"
                     }
-                    renderRes.onSuccess { outcome ->
+                    res.onSuccess { outcome ->
                         app.database.clipDao().upsertClip(
                             clip.copy(
                                 filePath = outcome.outputFile.absolutePath,
                                 layout = outcome.layoutUsed
                             )
                         )
-                        renderedCount++
+                        done++
+                    }.onFailure { err ->
+                        lastErr = "Clip #${clip.rank}: ${err.message}"
+                    }
+                    if (idx < pending.lastIndex) {
+                        kotlinx.coroutines.delay(300L)
                     }
                 }
+                val msg = if (lastErr != null && done < pending.size) {
+                    "Rendered $done/${pending.size}. Last issue: $lastErr"
+                } else {
+                    "Rendered $done/${pending.size} pending clip(s)!"
+                }
+                _renderMessage.value = msg
+                com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint ready", msg)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                com.example.core.media.PipelineForegroundService.stop(appCtx)
+                throw ce
+            } catch (t: Throwable) {
+                val msg = "Render error (${t.javaClass.simpleName}): ${t.message ?: "unknown"}"
+                _renderMessage.value = msg
+                com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint failed", msg)
+            } finally {
                 _renderingClipId.value = null
             }
-
-            _rankingStatus.value = "Done! $renderedCount/${savedEntities.size} Short(s) ready in Your Clips."
-            onComplete(renderedCount)
         }
     }
 
@@ -397,7 +581,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             MediaEngineManager.cancelFfmpeg("run_${activeId}_audio")
             MediaEngineManager.cancelFfmpeg("run_${activeId}_split")
         }
+        val activeRenderId = _renderingClipId.value
+        if (activeRenderId != null) {
+            MediaEngineManager.cancelFfmpeg("render_${activeRenderId}_enh")
+            MediaEngineManager.cancelFfmpeg("render_${activeRenderId}")
+            MediaEngineManager.cancelFfmpeg("render_${activeRenderId}_plain")
+        }
         pipelineJob?.cancel()
+        com.example.core.media.PipelineForegroundService.stop(getApplication())
     }
 
     // Phase 3 state
@@ -693,76 +884,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (_renderingClipId.value != null) return
         viewModelScope.launch {
+            val appCtx = getApplication<android.app.Application>()
             _renderingClipId.value = clip.id
             _renderMessage.value = "Preparing render..."
-            val runDir = Phase2PipelineRunner.getRunDir(getApplication(), clip.runId)
-            val sourceFile = runDir.listFiles()
-                ?.firstOrNull {
-                    it.isFile && it.name.startsWith("source.") &&
-                        it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
+            com.example.core.media.PipelineForegroundService.start(
+                appCtx,
+                "ClipMint • Rendering clip #${clip.rank}",
+                clip.title
+            )
+            try {
+                val runDir = Phase2PipelineRunner.getRunDir(appCtx, clip.runId)
+                val sourceFile = runDir.listFiles()
+                    ?.firstOrNull {
+                        it.isFile && it.name.startsWith("source.") &&
+                            it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
+                    }
+                if (sourceFile == null) {
+                    _renderMessage.value = "Source video not found in run folder."
+                    return@launch
                 }
-            if (sourceFile == null) {
-                _renderMessage.value = "Source video not found in run folder."
-                _renderingClipId.value = null
-                return@launch
-            }
-            val transcriptFile = File(runDir, "transcript.json")
-            val words = if (transcriptFile.exists()) {
-                try {
-                    TranscriptJsonCodec.fromJson(transcriptFile.readText()).words
-                } catch (_: Exception) {
-                    emptyList()
+                val transcriptFile = File(runDir, "transcript.json")
+                val words = if (transcriptFile.exists()) {
+                    try {
+                        TranscriptJsonCodec.fromJson(transcriptFile.readText()).words.filter { w ->
+                            w.end >= (clip.startSeconds - 1.0) && w.start <= (clip.endSeconds + 1.0)
+                        }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                } else emptyList()
+
+                val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
+                val opts = editOptionsOverride ?: com.example.data.model.ClipEditOptions.loadForClip(clipsOutDir, clip.id)
+                    .copy(captionPreset = captionPreset, aspectRatio = aspectRatio)
+                com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, opts)
+
+                val result = ClipRenderer.renderClip(
+                    context = appCtx,
+                    request = RenderRequest(
+                        clipId = clip.id,
+                        rank = clip.rank,
+                        title = clip.title,
+                        sourceVideo = sourceFile,
+                        outputDir = clipsOutDir,
+                        startSeconds = clip.startSeconds,
+                        endSeconds = clip.endSeconds,
+                        aspectRatio = opts.aspectRatio,
+                        captionPreset = opts.captionPreset,
+                        captionSize = opts.captionSize,
+                        captionPlacement = opts.captionPlacement,
+                        words = words,
+                        layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
+                        encoderMode = settings.value.videoEncoder,
+                        editOptions = opts
+                    ),
+                    selfTest = selfTestReport.value
+                ) { pct, msg ->
+                    _renderMessage.value = "$msg ($pct%)"
+                    com.example.core.media.PipelineForegroundService.update(appCtx, "ClipMint • Rendering #${clip.rank}", msg, pct)
                 }
-            } else emptyList()
 
-            val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
-            val opts = editOptionsOverride ?: com.example.data.model.ClipEditOptions.loadForClip(clipsOutDir, clip.id)
-                .copy(captionPreset = captionPreset, aspectRatio = aspectRatio)
-            com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, opts)
-
-            val result = ClipRenderer.renderClip(
-                context = getApplication(),
-                request = RenderRequest(
-                    clipId = clip.id,
-                    rank = clip.rank,
-                    title = clip.title,
-                    sourceVideo = sourceFile,
-                    outputDir = clipsOutDir,
-                    startSeconds = clip.startSeconds,
-                    endSeconds = clip.endSeconds,
-                    aspectRatio = opts.aspectRatio,
-                    captionPreset = opts.captionPreset,
-                    captionSize = opts.captionSize,
-                    captionPlacement = opts.captionPlacement,
-                    words = words,
-                    layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
-                    encoderMode = settings.value.videoEncoder,
-                    editOptions = opts
-                ),
-                selfTest = selfTestReport.value
-            ) { pct, msg ->
-                _renderMessage.value = "$msg ($pct%)"
-            }
-
-            result.onSuccess { outcome ->
-                app.database.clipDao().upsertClip(
-                    clip.copy(
-                        filePath = outcome.outputFile.absolutePath,
-                        layout = outcome.layoutUsed
+                result.onSuccess { outcome ->
+                    app.database.clipDao().upsertClip(
+                        clip.copy(
+                            filePath = outcome.outputFile.absolutePath,
+                            layout = outcome.layoutUsed
+                        )
                     )
-                )
-                val extrasNote = if (outcome.appliedExtras.isNotEmpty()) {
-                    " • ${outcome.appliedExtras.joinToString(", ")}"
-                } else ""
-                _renderMessage.value = if (outcome.captionsBurned) {
-                    "Rendered with captions (${outcome.encoderUsed})$extrasNote."
-                } else {
-                    "Rendered (${outcome.encoderUsed}; captions skipped)$extrasNote."
+                    val extrasNote = if (outcome.appliedExtras.isNotEmpty()) {
+                        " • ${outcome.appliedExtras.joinToString(", ")}"
+                    } else ""
+                    val msg = if (outcome.captionsBurned) {
+                        "Rendered with captions (${outcome.encoderUsed})$extrasNote."
+                    } else {
+                        "Rendered (${outcome.encoderUsed}; captions skipped)$extrasNote."
+                    }
+                    _renderMessage.value = msg
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint rendered #${clip.rank}", msg)
+                }.onFailure { err ->
+                    val msg = err.message ?: "Render failed."
+                    _renderMessage.value = msg
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint render failed", msg)
                 }
-            }.onFailure { err ->
-                _renderMessage.value = err.message ?: "Render failed."
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                com.example.core.media.PipelineForegroundService.stop(appCtx)
+                throw ce
+            } catch (t: Throwable) {
+                val msg = "Render error (${t.javaClass.simpleName}): ${t.message ?: "unknown"}"
+                _renderMessage.value = msg
+                com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint render failed", msg)
+            } finally {
+                _renderingClipId.value = null
             }
-            _renderingClipId.value = null
         }
     }
 

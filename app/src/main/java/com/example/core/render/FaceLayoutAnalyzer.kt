@@ -43,16 +43,18 @@ object FaceLayoutAnalyzer {
             return@withContext FaceLayoutPlan("center")
         }
 
-        val retriever = MediaMetadataRetriever()
-        val detector = FaceDetection.getClient(
-            FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-                .setMinFaceSize(0.08f)
-                .build()
-        )
+        var retriever: MediaMetadataRetriever? = null
+        var detector: com.google.mlkit.vision.face.FaceDetector? = null
         try {
+            retriever = MediaMetadataRetriever()
             retriever.setDataSource(sourceFile.absolutePath)
-            val sampleCount = 5
+            detector = FaceDetection.getClient(
+                FaceDetectorOptions.Builder()
+                    .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    .setMinFaceSize(0.08f)
+                    .build()
+            )
+            val sampleCount = 4
             val span = (endSeconds - startSeconds).coerceAtLeast(1.0)
             val centersX = mutableListOf<Float>()
             val centersY = mutableListOf<Float>()
@@ -60,38 +62,59 @@ object FaceLayoutAnalyzer {
 
             for (i in 0 until sampleCount) {
                 val tSec = startSeconds + (span * (i + 0.5) / sampleCount)
-                val frame: Bitmap = retriever.getFrameAtTime(
-                    (tSec * 1_000_000.0).toLong(),
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                ) ?: continue
-
-                val imgW = frame.width.toFloat().coerceAtLeast(1f)
-                val imgH = frame.height.toFloat().coerceAtLeast(1f)
-                val faces = detectFaces(detector, frame)
-                frame.recycle()
-
-                val primary = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: continue
-                val box = primary.boundingBox
-                val cx = (box.centerX() / imgW).coerceIn(0.0f, 1.0f)
-                val cy = (box.centerY() / imgH).coerceIn(0.0f, 1.0f)
-                val areaFraction = (box.width() * box.height()) / (imgW * imgH)
-
-                centersX.add(cx)
-                centersY.add(cy)
-
-                // Small face in a corner suggests a streamer webcam overlay
-                val inCorner = (cx < 0.30f || cx > 0.70f) && (cy < 0.35f || cy > 0.65f)
-                if (inCorner && areaFraction < 0.08f) {
-                    val normW = ((box.width() * 2.8f) / imgW).coerceIn(0.18f, 0.38f)
-                    val normH = ((box.height() * 2.4f) / imgH).coerceIn(0.20f, 0.42f)
-                    cornerBoxes.add(
-                        NormRect(
-                            left = (cx - normW / 2f).coerceIn(0f, 1f - normW),
-                            top = (cy - normH / 2f).coerceIn(0f, 1f - normH),
-                            width = normW,
-                            height = normH
-                        )
+                val timeUs = (tSec * 1_000_000.0).toLong()
+                val rawFrame: Bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        timeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        480,
+                        480
                     )
+                } else {
+                    retriever.getFrameAtTime(
+                        timeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    )
+                } ?: continue
+
+                val frame = if (rawFrame.width > 480 || rawFrame.height > 480) {
+                    val scale = 480f / maxOf(rawFrame.width, rawFrame.height)
+                    val sw = (rawFrame.width * scale).toInt().coerceAtLeast(16)
+                    val sh = (rawFrame.height * scale).toInt().coerceAtLeast(16)
+                    val scaled = Bitmap.createScaledBitmap(rawFrame, sw, sh, false)
+                    if (scaled != rawFrame) rawFrame.recycle()
+                    scaled
+                } else rawFrame
+
+                try {
+                    val imgW = frame.width.toFloat().coerceAtLeast(1f)
+                    val imgH = frame.height.toFloat().coerceAtLeast(1f)
+                    val faces = detectFaces(detector, frame)
+                    val primary = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: continue
+                    val box = primary.boundingBox
+                    val cx = (box.centerX() / imgW).coerceIn(0.0f, 1.0f)
+                    val cy = (box.centerY() / imgH).coerceIn(0.0f, 1.0f)
+                    val areaFraction = (box.width() * box.height()) / (imgW * imgH)
+
+                    centersX.add(cx)
+                    centersY.add(cy)
+
+                    // Small face in a corner suggests a streamer webcam overlay
+                    val inCorner = (cx < 0.30f || cx > 0.70f) && (cy < 0.35f || cy > 0.65f)
+                    if (inCorner && areaFraction < 0.08f) {
+                        val normW = ((box.width() * 2.8f) / imgW).coerceIn(0.18f, 0.38f)
+                        val normH = ((box.height() * 2.4f) / imgH).coerceIn(0.20f, 0.42f)
+                        cornerBoxes.add(
+                            NormRect(
+                                left = (cx - normW / 2f).coerceIn(0f, 1f - normW),
+                                top = (cy - normH / 2f).coerceIn(0f, 1f - normH),
+                                width = normW,
+                                height = normH
+                            )
+                        )
+                    }
+                } finally {
+                    if (!frame.isRecycled) frame.recycle()
                 }
             }
 
@@ -115,11 +138,11 @@ object FaceLayoutAnalyzer {
                 val snappedX = if (kotlin.math.abs(medianX - 0.5f) < 0.12f) 0.5f else medianX
                 FaceLayoutPlan("facetrack", snappedX, medianY, null, centersX.size)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             FaceLayoutPlan("center")
         } finally {
-            try { detector.close() } catch (_: Exception) {}
-            try { retriever.release() } catch (_: Exception) {}
+            try { detector?.close() } catch (_: Throwable) {}
+            try { retriever?.release() } catch (_: Throwable) {}
         }
     }
 

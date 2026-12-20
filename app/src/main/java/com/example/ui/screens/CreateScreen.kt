@@ -107,7 +107,7 @@ fun CreateScreen(
     onClearChannelVideos: () -> Unit,
     onImportCookies: (Uri, (String) -> Unit) -> Unit,
     onIsMeteredNetwork: () -> Boolean,
-    onStartRun: (sourceInput: String, isLocalUri: Boolean, quality: VideoQuality, language: SpokenLanguage) -> Unit,
+    onStartRun: (sourceInput: String, isLocalUri: Boolean, quality: VideoQuality, language: SpokenLanguage, customSrtUri: String?) -> Unit,
     onResumeRun: (ClipRunEntity) -> Unit,
     onStopRun: () -> Unit,
     onClearPipelineCard: () -> Unit,
@@ -132,9 +132,10 @@ fun CreateScreen(
         promptText: String,
         explicitKind: String?,
         aspectRatio: String,
-        defaultClipCount: Int,
-        defaultEditOptions: ClipEditOptions
-    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> }
+        defaultClipCount: Int?,
+        defaultEditOptions: ClipEditOptions,
+        customSrtUri: String?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> }
 ) {
     var urlInput by remember { mutableStateOf("") }
     var selectedLocalUri by remember { mutableStateOf<Uri?>(null) }
@@ -149,13 +150,16 @@ fun CreateScreen(
     var promptText by remember { mutableStateOf("") }
     var selectedKind by remember { mutableStateOf<String?>(null) }
     var selectedAspectRatio by remember { mutableStateOf("9:16") }
-    var selectedClipCount by remember { mutableStateOf(5) }
+    var selectedClipCount by remember { mutableStateOf<Int?>(5) }
     var captionPreset by remember { mutableStateOf("bold") }
     var captionFont by remember { mutableStateOf("") }
     var spokenWordColor by remember { mutableStateOf("") }
     var otherWordsColor by remember { mutableStateOf("") }
     var captionPlacementLabel by remember { mutableStateOf("Bottom") }
     var captionSize by remember { mutableStateOf("m") }
+    var selectedSrtUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedSrtName by remember { mutableStateOf<String?>(null) }
+    val localCtx = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
@@ -172,6 +176,15 @@ fun CreateScreen(
             selectedLocalUri = uri
             urlInput = ""
             onClearChannelVideos()
+        }
+    }
+
+    val srtPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            selectedSrtUri = uri
+            selectedSrtName = com.example.core.media.SrtParser.getDisplayName(localCtx, uri)
         }
     }
 
@@ -194,7 +207,7 @@ fun CreateScreen(
             confirmButton = {
                 Button(onClick = {
                     showMeteredDialog = false
-                    onStartRun(urlInput.trim(), false, quality, language)
+                    onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
                 }) { Text("Download anyway") }
             },
             dismissButton = {
@@ -731,21 +744,77 @@ fun CreateScreen(
                     }
                 }
 
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Text("Subtitle file (Optional — skip Whisper)", style = MaterialTheme.typography.titleSmall)
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.Filled.CloudUpload,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "Cloud transcription (${settings.transcriptionEngine.label}) uploads extracted mono audio chunks.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    OutlinedButton(
+                        onClick = { srtPicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("create_pick_srt_button")
+                    ) {
+                        Icon(Icons.Filled.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (selectedSrtName != null) "Change .SRT / .VTT" else "Upload .SRT / .VTT",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (selectedSrtUri != null) {
+                        TextButton(
+                            onClick = {
+                                selectedSrtUri = null
+                                selectedSrtName = null
+                            },
+                            modifier = Modifier.testTag("create_clear_srt_button")
+                        ) {
+                            Text("Remove")
+                        }
+                    }
+                }
+                if (selectedSrtName != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = StatusOk,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Using $selectedSrtName — Whisper will be skipped!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusOk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.CloudUpload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "No .SRT attached: cloud transcription (${settings.transcriptionEngine.label}) will upload audio chunks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -831,15 +900,43 @@ fun CreateScreen(
                 }
 
                 Text("Default clips", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(5, 10, 15, 20, 50).forEach { count ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val clipCountChoices: List<Pair<Int?, String>> = listOf(
+                        null to "Custom",
+                        5 to "5",
+                        10 to "10",
+                        15 to "15",
+                        20 to "20",
+                        50 to "50"
+                    )
+                    clipCountChoices.forEach { (count, label) ->
                         FilterChip(
                             selected = selectedClipCount == count,
                             onClick = { selectedClipCount = count },
-                            label = { Text("$count") },
-                            modifier = Modifier.testTag("create_clips_count_$count")
+                            label = { Text(label) },
+                            modifier = Modifier.testTag(
+                                if (count == null) "create_clips_count_custom"
+                                else "create_clips_count_$count"
+                            )
                         )
                     }
+                }
+                if (selectedClipCount == null) {
+                    val promptCount = remember(promptText) {
+                        com.example.core.ranking.PromptParser.parseLocal(promptText).numClips
+                    }
+                    Text(
+                        text = if (promptCount != null) {
+                            "Custom: prompt asks for $promptCount clip(s)."
+                        } else {
+                            "Custom: follows your prompt (or picks automatically if no number is written)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -1017,7 +1114,8 @@ fun CreateScreen(
                         selectedKind,
                         selectedAspectRatio,
                         selectedClipCount,
-                        currentDefaultLook
+                        currentDefaultLook,
+                        selectedSrtUri?.toString()
                     )
                 } else if (onIsMeteredNetwork()) {
                     showMeteredDialog = true
@@ -1031,7 +1129,8 @@ fun CreateScreen(
                         selectedKind,
                         selectedAspectRatio,
                         selectedClipCount,
-                        currentDefaultLook
+                        currentDefaultLook,
+                        selectedSrtUri?.toString()
                     )
                 }
             },
@@ -1052,9 +1151,15 @@ fun CreateScreen(
                 Icon(Icons.Filled.PlayArrow, contentDescription = null)
             }
             Spacer(Modifier.width(8.dp))
+            val countLabel = if (selectedClipCount != null) {
+                "$selectedClipCount"
+            } else {
+                val pCount = com.example.core.ranking.PromptParser.parseLocal(promptText).numClips
+                if (pCount != null) "$pCount from prompt" else "Custom"
+            }
             Text(
                 text = if (pipeline.isActive || rankingInProgress) "Generating Shorts..."
-                else "Generate Shorts ($selectedClipCount • $selectedAspectRatio)",
+                else "Generate Shorts ($countLabel • $selectedAspectRatio)",
                 style = MaterialTheme.typography.titleSmall
             )
         }
@@ -1077,11 +1182,11 @@ fun CreateScreen(
             onClick = {
                 val local = selectedLocalUri
                 if (local != null) {
-                    onStartRun(local.toString(), true, quality, language)
+                    onStartRun(local.toString(), true, quality, language, selectedSrtUri?.toString())
                 } else if (onIsMeteredNetwork()) {
                     showMeteredDialog = true
                 } else {
-                    onStartRun(urlInput.trim(), false, quality, language)
+                    onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
                 }
             },
             enabled = canStart,
@@ -1092,17 +1197,21 @@ fun CreateScreen(
             shape = RoundedCornerShape(14.dp)
         ) {
             Text(
-                text = if (pipeline.isActive) "Processing..." else "Fetch & Transcribe only",
+                text = when {
+                    pipeline.isActive -> "Processing..."
+                    selectedSrtUri != null -> "Import video & .SRT only"
+                    else -> "Fetch & Transcribe only"
+                },
                 style = MaterialTheme.typography.labelLarge
             )
         }
 
-        if (!settings.hasKeyFor(AiProvider.GROQ) && !settings.hasKeyFor(AiProvider.GEMINI)) {
+        if (selectedSrtUri == null && !settings.hasKeyFor(AiProvider.GROQ) && !settings.hasKeyFor(AiProvider.GEMINI)) {
             TextButton(
                 onClick = onOpenSettings,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             ) {
-                Text("Add a Groq or Gemini key in Settings before transcribing")
+                Text("Add a Groq or Gemini key in Settings (or upload an .SRT file)")
             }
         }
         Spacer(Modifier.height(8.dp))

@@ -3,16 +3,20 @@ package com.example.core.render
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.example.core.media.AudioProcessor
 import com.example.core.media.MediaEngineManager
 import com.example.core.media.TranscriptWord
 import com.example.data.model.ClipEditOptions
 import com.example.data.model.SelfTestReport
 import com.example.data.model.VideoEncoderMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -66,233 +70,280 @@ object ClipRenderer {
         selfTest: SelfTestReport,
         onProgress: (percent: Int, message: String) -> Unit
     ): Result<RenderOutcome> = withContext(Dispatchers.IO) {
-        if (!request.sourceVideo.exists()) {
-            return@withContext Result.failure(IllegalStateException("Source video file not found for rendering."))
-        }
-        request.outputDir.mkdirs()
+        try {
+            if (!request.sourceVideo.exists()) {
+                return@withContext Result.failure(IllegalStateException("Source video file not found for rendering."))
+            }
+            request.outputDir.mkdirs()
 
-        val opts = request.editOptions
-        val effStart = (opts.trimStartSeconds ?: request.startSeconds).coerceAtLeast(0.0)
-        val effEnd = (opts.trimEndSeconds ?: request.endSeconds).coerceAtLeast(effStart + 1.0)
-        val rawDuration = (effEnd - effStart).coerceAtLeast(1.0)
-        val effAspect = opts.aspectRatio.ifBlank { request.aspectRatio }
-        val effPreset = opts.captionPreset.ifBlank { request.captionPreset }
-        val effSize = opts.captionSize.ifBlank { request.captionSize }
-        val effLayout = opts.layoutMode.ifBlank { request.layoutMode }
-        val (outW, outH) = outputDimensions(effAspect, request.target720p)
+            val opts = request.editOptions
+            val sourceDuration = AudioProcessor.getMediaDurationSeconds(request.sourceVideo)
+            val safeMaxDur = if (sourceDuration > 1.0) sourceDuration else Double.MAX_VALUE
+            val effStart = (opts.trimStartSeconds ?: request.startSeconds)
+                .coerceIn(0.0, if (sourceDuration > 1.5) sourceDuration - 1.0 else 0.0)
+            val rawRequestedEnd = (opts.trimEndSeconds ?: request.endSeconds).coerceAtLeast(effStart + 1.0)
+            val effEnd = rawRequestedEnd.coerceAtMost(safeMaxDur).coerceAtLeast(effStart + 0.8)
+            val rawDuration = (effEnd - effStart).coerceAtLeast(0.8)
+            val sourceHasAudio = hasAudioStream(request.sourceVideo)
+            val effAspect = opts.aspectRatio.ifBlank { request.aspectRatio }
+            val effPreset = opts.captionPreset.ifBlank { request.captionPreset }
+            val effSize = opts.captionSize.ifBlank { request.captionSize }
+            val effLayout = opts.layoutMode.ifBlank { request.layoutMode }
+            val (outW, outH) = outputDimensions(effAspect, request.target720p)
 
-        onProgress(5, "Analyzing framing with ML Kit...")
-        val baseLayout = FaceLayoutAnalyzer.analyzeClipLayout(
-            sourceFile = request.sourceVideo,
-            startSeconds = effStart,
-            endSeconds = effEnd,
-            requestedMode = effLayout
-        )
-        // Apply user drag-crop overrides if not strictly auto
-        val layoutPlan = when {
-            effLayout == "stacked" -> baseLayout.copy(
-                layoutMode = "stacked",
-                webcamBoxNorm = NormRect(
-                    left = opts.webcamBoxLeft.coerceIn(0f, 0.72f),
-                    top = opts.webcamBoxTop.coerceIn(0f, 0.72f),
-                    width = 0.28f,
-                    height = 0.28f
+            onProgress(5, "Analyzing framing with ML Kit...")
+            val baseLayout = FaceLayoutAnalyzer.analyzeClipLayout(
+                sourceFile = request.sourceVideo,
+                startSeconds = effStart,
+                endSeconds = effEnd,
+                requestedMode = effLayout
+            )
+            // Apply user drag-crop overrides if not strictly auto
+            val layoutPlan = when {
+                effLayout == "stacked" -> baseLayout.copy(
+                    layoutMode = "stacked",
+                    webcamBoxNorm = NormRect(
+                        left = opts.webcamBoxLeft.coerceIn(0f, 0.72f),
+                        top = opts.webcamBoxTop.coerceIn(0f, 0.72f),
+                        width = 0.28f,
+                        height = 0.28f
+                    )
                 )
-            )
-            effLayout == "center" || effLayout == "facetrack" -> baseLayout.copy(
-                layoutMode = effLayout,
-                cropCenterXFraction = opts.frameCropX.coerceIn(0f, 1f)
-            )
-            else -> baseLayout
-        }
+                effLayout == "center" || effLayout == "facetrack" -> baseLayout.copy(
+                    layoutMode = effLayout,
+                    cropCenterXFraction = opts.frameCropX.coerceIn(0f, 1f)
+                )
+                else -> baseLayout
+            }
 
-        // Phase 5 planning: pauses/fillers, punch-ins, SFX, emojis
-        val keptSegments = AutoEditPlanner.buildKeptSegments(
-            words = request.words,
-            clipStartSeconds = effStart,
-            clipDurationSeconds = rawDuration,
-            cutPauses = opts.cutPauses,
-            cutFillers = opts.cutFillers
-        )
-        val cutsActive = keptSegments.size > 1 ||
-            (keptSegments.size == 1 && (keptSegments[0].startSec > 0.2 || keptSegments[0].endSec < rawDuration - 0.2))
-        val effectiveDuration = if (cutsActive) {
-            keptSegments.sumOf { (it.endSec - it.startSec).coerceAtLeast(0.0) }.coerceAtLeast(0.8)
-        } else rawDuration
+            // Phase 5 planning: pauses/fillers (only if saving >= 0.5s & capped to 6 segments to keep mobile RAM safe)
+            val candidateSegments = if (sourceHasAudio) {
+                AutoEditPlanner.buildKeptSegments(
+                    words = request.words,
+                    clipStartSeconds = effStart,
+                    clipDurationSeconds = rawDuration,
+                    cutPauses = opts.cutPauses,
+                    cutFillers = opts.cutFillers,
+                    maxSegments = 6
+                )
+            } else listOf(TimeWindow(0.0, rawDuration))
+            val cutTotalDuration = candidateSegments.sumOf { (it.endSec - it.startSec).coerceAtLeast(0.0) }
+            val cutsActive = candidateSegments.size > 1 && (rawDuration - cutTotalDuration) >= 0.5 && cutTotalDuration >= 1.0
+            val keptSegments = if (cutsActive) candidateSegments else emptyList()
+            val effectiveDuration = if (cutsActive) cutTotalDuration.coerceAtLeast(1.0) else rawDuration
 
-        val punchInWindows = if (opts.punchIns) AutoEditPlanner.buildPunchInWindows(effectiveDuration) else emptyList()
-        val hasEmojiHit = opts.showEmojis && request.words.any { AutoEditPlanner.emojiForWord(it.word) != null }
-        val sfxCues = if (opts.addSfx) {
-            AutoEditPlanner.buildSfxCues(effectiveDuration, punchInWindows, opts.replayOpener, hasEmojiHit)
-        } else emptyList()
+            val punchInWindows = if (opts.punchIns) AutoEditPlanner.buildPunchInWindows(effectiveDuration) else emptyList()
+            val hasEmojiHit = opts.showEmojis && request.words.any { AutoEditPlanner.emojiForWord(it.word) != null }
+            val sfxCues = if (opts.addSfx && sourceHasAudio) {
+                AutoEditPlanner.buildSfxCues(effectiveDuration, punchInWindows, opts.replayOpener, hasEmojiHit)
+            } else emptyList()
 
-        val appliedExtras = buildList {
-            if (cutsActive) add(if (opts.cutFillers) "Pause/filler cut" else "Pause cut")
-            if (punchInWindows.isNotEmpty()) add("Punch-ins")
-            if (opts.replayOpener) add("Replay opener")
-            if (opts.showEmojis) add("Emoji")
-            if (sfxCues.isNotEmpty()) add("SFX")
-            if (!opts.logoPath.isNullOrBlank() && File(opts.logoPath).exists()) add("Logo")
-            if (!opts.musicPath.isNullOrBlank() && File(opts.musicPath).exists()) add("Music")
-            if (!opts.reactionImagePath.isNullOrBlank() && File(opts.reactionImagePath).exists()) add("Reaction img")
-            if (opts.reactionEmoji.isNotBlank()) add("Reaction")
-            if (!opts.bRollPath.isNullOrBlank() && File(opts.bRollPath).exists()) add("B-roll")
-        }
+            val musicFile = if (sourceHasAudio && (opts.musicPath != null || opts.musicLevel.isNotBlank())) {
+                opts.musicPath?.let { File(it) }?.takeIf { it.exists() }
+                    ?: MediaLibraryManager.listMusicTracks(context).firstOrNull()
+            } else null
 
-        val wantsCaptions = (effPreset != "off" && request.words.isNotEmpty()) ||
-            opts.hookLine.isNotBlank() || opts.persistentTitle.isNotBlank() || opts.reactionEmoji.isNotBlank()
-        val canBurnAss = selfTest.canUseFfmpegCaptions
-        val assFile = if (wantsCaptions) {
-            val placement = if (layoutPlan.layoutMode == "stacked") 0.56 else opts.captionPlacement
-            val assContent = AssCaptionGenerator.generateAss(
-                words = if (effPreset == "off") emptyList() else request.words,
-                clipStartSeconds = effStart,
-                clipDurationSeconds = rawDuration,
-                width = outW,
-                height = outH,
-                presetId = if (effPreset == "off") "bold" else effPreset,
-                sizeId = effSize,
-                placementFraction = placement,
-                activeColorOverride = opts.spokenWordColor.takeIf { it.isNotBlank() },
-                primaryColorOverride = opts.otherWordsColor.takeIf { it.isNotBlank() },
-                fontNameOverride = opts.captionFont.takeIf { it.isNotBlank() },
-                hookLine = opts.hookLine.ifBlank { request.hookLine },
-                persistentTitle = opts.persistentTitle.ifBlank { request.persistentTitle },
-                emojiEnabled = opts.showEmojis,
-                wordOverrides = opts.wordOverrides,
-                reactionEmoji = if (opts.reactionImagePath.isNullOrBlank()) opts.reactionEmoji else "",
-                keptSegments = if (cutsActive) keptSegments else null
-            )
-            File(request.outputDir, "clip_${request.clipId}.ass").apply { writeText(assContent) }
-        } else null
+            val appliedExtras = buildList {
+                if (cutsActive) add(if (opts.cutFillers) "Pause/filler cut" else "Pause cut")
+                if (punchInWindows.isNotEmpty()) add("Punch-ins")
+                if (opts.replayOpener && sourceHasAudio && effectiveDuration > 6.0) add("Replay opener")
+                if (opts.showEmojis) add("Emoji")
+                if (sfxCues.isNotEmpty()) add("SFX")
+                if (!opts.logoPath.isNullOrBlank() && File(opts.logoPath).exists()) add("Logo")
+                if (musicFile != null) add("Music")
+                if (!opts.reactionImagePath.isNullOrBlank() && File(opts.reactionImagePath).exists()) add("Reaction img")
+                if (opts.reactionEmoji.isNotBlank()) add("Reaction")
+                if (!opts.bRollPath.isNullOrBlank() && File(opts.bRollPath).exists()) add("B-roll")
+            }
 
-        val outFile = File(request.outputDir, "clip_${request.rank}_${request.clipId}.mp4")
+            val wantsCaptions = (effPreset != "off" && request.words.isNotEmpty()) ||
+                opts.hookLine.isNotBlank() || opts.persistentTitle.isNotBlank() || opts.reactionEmoji.isNotBlank()
+            val canBurnAss = selfTest.canUseFfmpegCaptions
+            val assFile = if (wantsCaptions) {
+                val placement = if (layoutPlan.layoutMode == "stacked") 0.56 else opts.captionPlacement
+                val assContent = AssCaptionGenerator.generateAss(
+                    words = if (effPreset == "off") emptyList() else request.words,
+                    clipStartSeconds = effStart,
+                    clipDurationSeconds = rawDuration,
+                    width = outW,
+                    height = outH,
+                    presetId = if (effPreset == "off") "bold" else effPreset,
+                    sizeId = effSize,
+                    placementFraction = placement,
+                    activeColorOverride = opts.spokenWordColor.takeIf { it.isNotBlank() },
+                    primaryColorOverride = opts.otherWordsColor.takeIf { it.isNotBlank() },
+                    fontNameOverride = opts.captionFont.takeIf { it.isNotBlank() },
+                    hookLine = opts.hookLine.ifBlank { request.hookLine },
+                    persistentTitle = opts.persistentTitle.ifBlank { request.persistentTitle },
+                    emojiEnabled = opts.showEmojis,
+                    wordOverrides = opts.wordOverrides,
+                    reactionEmoji = if (opts.reactionImagePath.isNullOrBlank()) opts.reactionEmoji else "",
+                    keptSegments = if (cutsActive) keptSegments else null
+                )
+                File(request.outputDir, "clip_${request.clipId}.ass").apply { writeText(assContent) }
+            } else null
 
-        val preferredEncoder = when (request.encoderMode) {
-            VideoEncoderMode.HARDWARE -> if (selfTest.hasH264MediaCodec) "h264_mediacodec" else "libx264"
-            VideoEncoderMode.SOFTWARE -> if (selfTest.hasLibx264) "libx264" else "mpeg4"
-            VideoEncoderMode.AUTO -> if (selfTest.hasH264MediaCodec) "h264_mediacodec" else if (selfTest.hasLibx264) "libx264" else "mpeg4"
-        }
+            val outFile = File(request.outputDir, "clip_${request.rank}_${request.clipId}.mp4")
 
-        val encodersToTry = buildList {
-            add(preferredEncoder)
-            if (preferredEncoder != "libx264" && selfTest.hasLibx264) add("libx264")
-            if ("mpeg4" !in this) add("mpeg4")
-        }
+            val preferredEncoder = when (request.encoderMode) {
+                VideoEncoderMode.HARDWARE -> if (selfTest.hasH264MediaCodec) "h264_mediacodec" else "libx264"
+                VideoEncoderMode.SOFTWARE -> if (selfTest.hasLibx264) "libx264" else "mpeg4"
+                VideoEncoderMode.AUTO -> if (selfTest.hasH264MediaCodec) "h264_mediacodec" else if (selfTest.hasLibx264) "libx264" else "mpeg4"
+            }
 
-        var lastError = "Render failed."
-        for (encoder in encodersToTry) {
-            val burnAssThisTry = assFile != null && canBurnAss
+            val encodersToTry = buildList {
+                add(preferredEncoder)
+                if (preferredEncoder != "libx264" && selfTest.hasLibx264) add("libx264")
+                if ("mpeg4" !in this) add("mpeg4")
+            }
 
-            // Attempt 1: Full Phase 5 enhanced pipeline (if any extras are active)
-            if (appliedExtras.isNotEmpty()) {
-                val enhancedArgs = buildEnhancedFfmpegArgs(
-                    context = context,
+            var lastError = "Render failed."
+            for (encoder in encodersToTry) {
+                val burnAssThisTry = assFile != null && canBurnAss
+
+                // Attempt 1: Full Phase 5 enhanced pipeline (if any extras are active)
+                if (appliedExtras.isNotEmpty()) {
+                    if (outFile.exists()) outFile.delete()
+                    val enhancedArgs = buildEnhancedFfmpegArgs(
+                        context = context,
+                        sourceFile = request.sourceVideo,
+                        outFile = outFile,
+                        startSeconds = effStart,
+                        rawDuration = rawDuration,
+                        effectiveDuration = effectiveDuration,
+                        outW = outW,
+                        outH = outH,
+                        layoutPlan = layoutPlan,
+                        assFile = if (burnAssThisTry) assFile else null,
+                        encoder = encoder,
+                        opts = opts,
+                        sourceHasAudio = sourceHasAudio,
+                        musicFile = musicFile,
+                        keptSegments = keptSegments,
+                        punchInWindows = punchInWindows,
+                        sfxCues = sfxCues
+                    )
+                    onProgress(15, "Rendering with edits (${appliedExtras.joinToString(", ")})...")
+                    val enhRes = MediaEngineManager.runFfmpeg(
+                        context = context,
+                        args = enhancedArgs,
+                        processId = "render_${request.clipId}_enh",
+                        totalDurationSeconds = effectiveDuration,
+                        timeoutSeconds = 180L
+                    ) { pct, _ ->
+                        onProgress(15 + (pct * 0.85).toInt(), "Rendering ($pct%)...")
+                    }
+                    if (enhRes.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
+                        return@withContext Result.success(
+                            RenderOutcome(
+                                outputFile = outFile,
+                                layoutUsed = layoutPlan.layoutMode,
+                                captionsBurned = burnAssThisTry,
+                                encoderUsed = encoder,
+                                appliedExtras = appliedExtras
+                            )
+                        )
+                    }
+                    lastError = "FFmpeg enhanced ($encoder) exit ${enhRes.exitCode}: ${enhRes.output.take(180)}"
+                }
+
+                // Attempt 2: Core layout + captions fallback (drops to 720p if 1080p fails)
+                if (outFile.exists()) outFile.delete()
+                val (safeW, safeH) = if (request.target720p || lastError != "Render failed.") {
+                    outputDimensions(effAspect, use720p = true)
+                } else outW to outH
+                val coreArgs = buildCoreFfmpegArgs(
                     sourceFile = request.sourceVideo,
                     outFile = outFile,
                     startSeconds = effStart,
-                    rawDuration = rawDuration,
-                    effectiveDuration = effectiveDuration,
-                    outW = outW,
-                    outH = outH,
+                    durationSeconds = rawDuration,
+                    outW = safeW,
+                    outH = safeH,
                     layoutPlan = layoutPlan,
                     assFile = if (burnAssThisTry) assFile else null,
-                    encoder = encoder,
-                    opts = opts,
-                    keptSegments = if (cutsActive) keptSegments else emptyList(),
-                    punchInWindows = punchInWindows,
-                    sfxCues = sfxCues
+                    encoder = encoder
                 )
-                onProgress(15, "Rendering with edits (${appliedExtras.joinToString(", ")})...")
-                val enhRes = MediaEngineManager.runFfmpeg(
+                onProgress(15, "Rendering clip ($effAspect, ${layoutPlan.layoutMode}, $encoder)...")
+                val res = MediaEngineManager.runFfmpeg(
                     context = context,
-                    args = enhancedArgs,
-                    processId = "render_${request.clipId}_enh",
-                    totalDurationSeconds = effectiveDuration
+                    args = coreArgs,
+                    processId = "render_${request.clipId}",
+                    totalDurationSeconds = rawDuration,
+                    timeoutSeconds = 150L
                 ) { pct, _ ->
                     onProgress(15 + (pct * 0.85).toInt(), "Rendering ($pct%)...")
                 }
-                if (enhRes.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
+                if (res.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
                     return@withContext Result.success(
                         RenderOutcome(
                             outputFile = outFile,
                             layoutUsed = layoutPlan.layoutMode,
                             captionsBurned = burnAssThisTry,
                             encoderUsed = encoder,
-                            appliedExtras = appliedExtras
-                        )
-                    )
-                }
-                lastError = "FFmpeg enhanced ($encoder) exit ${enhRes.exitCode}: ${enhRes.output.take(180)}"
-            }
-
-            // Attempt 2: Core layout + captions fallback
-            val coreArgs = buildCoreFfmpegArgs(
-                sourceFile = request.sourceVideo,
-                outFile = outFile,
-                startSeconds = effStart,
-                durationSeconds = rawDuration,
-                outW = outW,
-                outH = outH,
-                layoutPlan = layoutPlan,
-                assFile = if (burnAssThisTry) assFile else null,
-                encoder = encoder
-            )
-            onProgress(15, "Rendering clip ($effAspect, ${layoutPlan.layoutMode}, $encoder)...")
-            val res = MediaEngineManager.runFfmpeg(
-                context = context,
-                args = coreArgs,
-                processId = "render_${request.clipId}",
-                totalDurationSeconds = rawDuration
-            ) { pct, _ ->
-                onProgress(15 + (pct * 0.85).toInt(), "Rendering ($pct%)...")
-            }
-            if (res.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
-                return@withContext Result.success(
-                    RenderOutcome(
-                        outputFile = outFile,
-                        layoutUsed = layoutPlan.layoutMode,
-                        captionsBurned = burnAssThisTry,
-                        encoderUsed = encoder,
-                        appliedExtras = emptyList()
-                    )
-                )
-            }
-            lastError = "FFmpeg ($encoder) exit ${res.exitCode}: ${res.output.take(200)}"
-
-            // Attempt 3: Plain layout without captions
-            if (burnAssThisTry) {
-                val plainArgs = buildCoreFfmpegArgs(
-                    sourceFile = request.sourceVideo,
-                    outFile = outFile,
-                    startSeconds = effStart,
-                    durationSeconds = rawDuration,
-                    outW = outW,
-                    outH = outH,
-                    layoutPlan = layoutPlan,
-                    assFile = null,
-                    encoder = encoder
-                )
-                val plainRes = MediaEngineManager.runFfmpeg(
-                    context = context,
-                    args = plainArgs,
-                    processId = "render_${request.clipId}_plain",
-                    totalDurationSeconds = rawDuration
-                ) { pct, _ -> onProgress(15 + (pct * 0.85).toInt(), "Rendering without captions ($pct%)...") }
-                if (plainRes.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
-                    return@withContext Result.success(
-                        RenderOutcome(
-                            outputFile = outFile,
-                            layoutUsed = layoutPlan.layoutMode,
-                            captionsBurned = false,
-                            encoderUsed = encoder,
                             appliedExtras = emptyList()
                         )
                     )
                 }
+                lastError = "FFmpeg ($encoder) exit ${res.exitCode}: ${res.output.take(200)}"
+
+                // Attempt 3: Plain 720p layout without captions
+                if (burnAssThisTry) {
+                    if (outFile.exists()) outFile.delete()
+                    val (plainW, plainH) = outputDimensions(effAspect, use720p = true)
+                    val plainArgs = buildCoreFfmpegArgs(
+                        sourceFile = request.sourceVideo,
+                        outFile = outFile,
+                        startSeconds = effStart,
+                        durationSeconds = rawDuration,
+                        outW = plainW,
+                        outH = plainH,
+                        layoutPlan = layoutPlan.copy(layoutMode = if (layoutPlan.layoutMode == "stacked") "center" else layoutPlan.layoutMode),
+                        assFile = null,
+                        encoder = encoder
+                    )
+                    val plainRes = MediaEngineManager.runFfmpeg(
+                        context = context,
+                        args = plainArgs,
+                        processId = "render_${request.clipId}_plain",
+                        totalDurationSeconds = rawDuration,
+                        timeoutSeconds = 120L
+                    ) { pct, _ -> onProgress(15 + (pct * 0.85).toInt(), "Rendering without captions ($pct%)...") }
+                    if (plainRes.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
+                        return@withContext Result.success(
+                            RenderOutcome(
+                                outputFile = outFile,
+                                layoutUsed = layoutPlan.layoutMode,
+                                captionsBurned = false,
+                                encoderUsed = encoder,
+                                appliedExtras = emptyList()
+                            )
+                        )
+                    }
+                    lastError = "FFmpeg plain ($encoder) exit ${plainRes.exitCode}: ${plainRes.output.take(200)}"
+                }
             }
+            Result.failure(IllegalStateException(lastError))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(IllegalStateException("Render crashed (${t.javaClass.simpleName}): ${t.message ?: "unknown error"}"))
         }
-        Result.failure(IllegalStateException(lastError))
+    }
+
+    private fun hasAudioStream(file: File): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) return true
+            }
+            false
+        } catch (_: Throwable) {
+            true // Assume audio present if probe fails so normal path still runs
+        } finally {
+            try { extractor.release() } catch (_: Throwable) {}
+        }
     }
 
     private fun buildEnhancedFfmpegArgs(
@@ -308,6 +359,8 @@ object ClipRenderer {
         assFile: File?,
         encoder: String,
         opts: ClipEditOptions,
+        sourceHasAudio: Boolean,
+        musicFile: File?,
         keptSegments: List<TimeWindow>,
         punchInWindows: List<TimeWindow>,
         sfxCues: List<SfxCue>
@@ -340,25 +393,25 @@ object ClipRenderer {
             nextInputIdx++
         } else -1
 
-        // Optional background music (explicit track or auto-picked from Music Folder)
-        val musicFile = opts.musicPath?.let { File(it) }?.takeIf { it.exists() }
-            ?: MediaLibraryManager.listMusicTracks(context).firstOrNull()
-        val musicIdx = if (musicFile != null && (opts.musicPath != null || opts.musicLevel.isNotBlank())) {
-            inputs.addAll(listOf("-stream_loop", "-1", "-i", musicFile.absolutePath))
+        // Optional background music (bounded with -t so FFmpeg never reads past clip end)
+        val musicIdx = if (sourceHasAudio && musicFile != null) {
+            inputs.addAll(listOf("-stream_loop", "-1", "-t", fmt(effectiveDuration + 2.0), "-i", musicFile.absolutePath))
             nextInputIdx++
         } else -1
 
         // Optional custom (auto-selected) or synthesized SFX files
-        val sfxInputs = sfxCues.map { cue ->
-            val wav = MediaLibraryManager.resolveSfxFile(context, cue.kind, opts.useCustomSfxAuto)
-            inputs.addAll(listOf("-i", wav.absolutePath))
-            cue to nextInputIdx++
-        }
+        val sfxInputs = if (sourceHasAudio) {
+            sfxCues.map { cue ->
+                val wav = MediaLibraryManager.resolveSfxFile(context, cue.kind, opts.useCustomSfxAuto)
+                inputs.addAll(listOf("-i", wav.absolutePath))
+                cue to nextInputIdx++
+            }
+        } else emptyList()
 
         // Base video/audio trimming & concat if pause/filler cutting is enabled
         var vLabel = "0:v"
         var aLabel = "0:a"
-        if (keptSegments.isNotEmpty()) {
+        if (keptSegments.isNotEmpty() && sourceHasAudio) {
             val vParts = mutableListOf<String>()
             val aParts = mutableListOf<String>()
             keptSegments.forEachIndexed { idx, seg ->
@@ -440,7 +493,7 @@ object ClipRenderer {
         }
 
         // Optional replay opener (prepend 2s teaser from the middle of the clip)
-        if (opts.replayOpener && effectiveDuration > 6.0) {
+        if (opts.replayOpener && sourceHasAudio && effectiveDuration > 6.0) {
             val peakStart = (effectiveDuration * 0.45).coerceAtMost(effectiveDuration - 2.2)
             filters.add("[$vLabel]split=2[vop_src][vmain_src]")
             filters.add("[$aLabel]asplit=2[aop_src][amain_src]")
@@ -459,46 +512,61 @@ object ClipRenderer {
             vLabel = "vsub"
         }
 
-        // Audio mixing: background music (with optional ducking) + synthesized SFX
-        val mixInputs = mutableListOf<String>()
-        mixInputs.add("[$aLabel]")
+        // Audio mixing: normalized to 44.1kHz stereo so amix/sidechaincompress never hang on mismatch
+        val finalAudioLabel: String? = if (!sourceHasAudio) {
+            null
+        } else {
+            val mixInputs = mutableListOf<String>()
+            val baseNormLabel = "abase_norm"
+            filters.add("[$aLabel]aformat=sample_rates=44100:channel_layouts=stereo[$baseNormLabel]")
+            mixInputs.add("[$baseNormLabel]")
 
-        if (musicIdx >= 0) {
-            val levelVol = MediaLibraryManager.musicVolumeForLevel(opts.musicLevel)
-            val vol = levelVol.coerceIn(0.05f, 0.50f)
-            if (opts.duckMusic) {
-                filters.add("[$aLabel]asplit=2[avoice][asc]")
-                filters.add("[$musicIdx:a]volume=${fmt(vol.toDouble())}[amusraw]")
-                filters.add("[amusraw][asc]sidechaincompress=threshold=0.04:ratio=6:attack=80:release=350[amus]")
-                mixInputs[0] = "[avoice]"
-                mixInputs.add("[amus]")
+            if (musicIdx >= 0) {
+                val levelVol = MediaLibraryManager.musicVolumeForLevel(opts.musicLevel)
+                val vol = levelVol.coerceIn(0.05f, 0.50f)
+                if (opts.duckMusic) {
+                    filters.add("[$baseNormLabel]asplit=2[avoice][asc]")
+                    filters.add("[$musicIdx:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${fmt(vol.toDouble())}[amusraw]")
+                    filters.add("[amusraw][asc]sidechaincompress=threshold=0.04:ratio=6:attack=80:release=350[amus]")
+                    mixInputs[0] = "[avoice]"
+                    mixInputs.add("[amus]")
+                } else {
+                    filters.add("[$musicIdx:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${fmt(vol.toDouble())}[amus]")
+                    mixInputs.add("[amus]")
+                }
+            }
+
+            sfxInputs.forEachIndexed { idx, (cue, inputIdx) ->
+                val delayMs = (cue.timeSec * 1000.0).roundToInt().coerceAtLeast(0)
+                filters.add("[$inputIdx:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.45,adelay=$delayMs|$delayMs[sfx$idx]")
+                mixInputs.add("[sfx$idx]")
+            }
+
+            if (mixInputs.size > 1) {
+                filters.add("${mixInputs.joinToString("")}amix=inputs=${mixInputs.size}:duration=first:normalize=0[aout]")
+                "[aout]"
             } else {
-                filters.add("[$musicIdx:a]volume=${fmt(vol.toDouble())}[amus]")
-                mixInputs.add("[amus]")
+                "[$baseNormLabel]"
             }
         }
 
-        sfxInputs.forEachIndexed { idx, (cue, inputIdx) ->
-            val delayMs = (cue.timeSec * 1000.0).roundToInt().coerceAtLeast(0)
-            filters.add("[$inputIdx:a]volume=0.45,adelay=$delayMs|$delayMs[sfx$idx]")
-            mixInputs.add("[sfx$idx]")
-        }
-
-        val finalAudioLabel = if (mixInputs.size > 1) {
-            filters.add("${mixInputs.joinToString("")}amix=inputs=${mixInputs.size}:duration=first:normalize=0[aout]")
-            "[aout]"
-        } else {
-            "[$aLabel]"
-        }
-
         return buildList {
-            add("-y")
+            addAll(listOf("-y", "-threads", "2"))
             addAll(inputs)
             addAll(listOf("-filter_complex", filters.joinToString(";")))
-            addAll(listOf("-map", "[$vLabel]", "-map", finalAudioLabel))
+            addAll(listOf("-map", "[$vLabel]"))
+            if (finalAudioLabel != null) {
+                addAll(listOf("-map", finalAudioLabel, "-c:a", "aac", "-b:a", "128k"))
+            } else {
+                add("-an")
+            }
             addAll(listOf("-c:v", encoder))
-            if (encoder == "libx264") addAll(listOf("-preset", "veryfast", "-crf", "22"))
-            addAll(listOf("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"))
+            if (encoder == "libx264") {
+                addAll(listOf("-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"))
+            } else if (encoder == "mpeg4") {
+                addAll(listOf("-q:v", "5", "-pix_fmt", "yuv420p"))
+            }
+            addAll(listOf("-movflags", "+faststart"))
             add(outFile.absolutePath)
         }
     }
@@ -530,12 +598,16 @@ object ClipRenderer {
                     "[cam][game]vstack=inputs=2$subSuffix[vout]"
 
             return buildList {
-                addAll(listOf("-y", "-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
+                addAll(listOf("-y", "-threads", "2", "-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
                 addAll(listOf("-i", sourceFile.absolutePath))
                 addAll(listOf("-filter_complex", filterComplex, "-map", "[vout]", "-map", "0:a?"))
                 addAll(listOf("-c:v", encoder))
-                if (encoder == "libx264") addAll(listOf("-preset", "veryfast", "-crf", "22"))
-                addAll(listOf("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"))
+                if (encoder == "libx264") {
+                    addAll(listOf("-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"))
+                } else if (encoder == "mpeg4") {
+                    addAll(listOf("-q:v", "5", "-pix_fmt", "yuv420p"))
+                }
+                addAll(listOf("-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"))
                 add(outFile.absolutePath)
             }
         }
@@ -548,12 +620,16 @@ object ClipRenderer {
         }
 
         return buildList {
-            addAll(listOf("-y", "-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
+            addAll(listOf("-y", "-threads", "2", "-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
             addAll(listOf("-i", sourceFile.absolutePath))
             addAll(listOf("-vf", vfChain.joinToString(",")))
             addAll(listOf("-c:v", encoder))
-            if (encoder == "libx264") addAll(listOf("-preset", "veryfast", "-crf", "22"))
-            addAll(listOf("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"))
+            if (encoder == "libx264") {
+                addAll(listOf("-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"))
+            } else if (encoder == "mpeg4") {
+                addAll(listOf("-q:v", "5", "-pix_fmt", "yuv420p"))
+            }
+            addAll(listOf("-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"))
             add(outFile.absolutePath)
         }
     }

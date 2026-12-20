@@ -191,7 +191,7 @@ object HighlightRanker {
 
         val maxParallel = if (settings.primaryProvider == AiProvider.OLLAMA) 1 else 3
         val semaphore = Semaphore(maxParallel)
-        val perChunkCount = max(2, (targetClipCount.toDouble() / chunks.size).toInt() + 1)
+        val perChunkCount = max(2, (targetClipCount.toDouble() / chunks.size).toInt() + 2)
         val durationRule = if (hasExplicitDuration) {
             "HARD DURATION REQUIREMENT: EVERY clip MUST be strictly between ${targetMinSec!!.toInt()} and ${targetMaxSec!!.toInt()} seconds long (end_time - start_time). Do NOT exceed ${targetMaxSec.toInt()}s or go below ${targetMinSec.toInt()}s."
         } else {
@@ -202,7 +202,7 @@ object HighlightRanker {
         val systemPrompt = ClipMintPrompts.buildHighlightSystemPrompt(
             contentType = contentType,
             density = density,
-            numClipsInstruction = "Return up to $perChunkCount highlights from this transcript section.",
+            numClipsInstruction = "Return EXACTLY $perChunkCount distinct, non-overlapping highlights spread across this transcript section (do not return fewer unless the section is shorter than 20 seconds).",
             durationRule = durationRule,
             userBrief = userPrompt,
             includeSceneNote = hasSceneCuts
@@ -353,8 +353,68 @@ object HighlightRanker {
             )
         }.sortedByDescending { it.finalScore }
 
-        // 4. Deduplicate overlapping clips (>25% or >6s)
-        val deduped = deduplicate(scored)
+        // 4. Deduplicate overlapping clips (>25% or >6s), then relax / fill so user gets requested count
+        val dedupedList = deduplicate(scored).toMutableList()
+        if (dedupedList.size < targetClipCount) {
+            // Second pass: keep additional LLM candidates with slightly looser overlap tolerance
+            for (cand in scored) {
+                if (dedupedList.size >= targetClipCount) break
+                val alreadyIn = dedupedList.any {
+                    kotlin.math.abs(it.startSeconds - cand.startSeconds) < 1.5 &&
+                        kotlin.math.abs(it.endSeconds - cand.endSeconds) < 1.5
+                }
+                if (alreadyIn) continue
+                val candDur = (cand.endSeconds - cand.startSeconds).coerceAtLeast(0.1)
+                val heavyOverlap = dedupedList.any { ex ->
+                    val exDur = (ex.endSeconds - ex.startSeconds).coerceAtLeast(0.1)
+                    val overlap = min(ex.endSeconds, cand.endSeconds) - max(ex.startSeconds, cand.startSeconds)
+                    overlap > 10.0 || (overlap > 0 && overlap / min(candDur, exDur) > 0.45)
+                }
+                if (!heavyOverlap) dedupedList.add(cand)
+            }
+        }
+        if (dedupedList.size < targetClipCount && totalDuration >= 12.0) {
+            // Third pass: pad with non-overlapping scene-cut or evenly-spaced windows respecting duration bounds
+            val padMin = targetMinSec ?: min(12.0, totalDuration)
+            val padMax = targetMaxSec ?: min(25.0, totalDuration)
+            val fallbackSrc = sceneAnalysis ?: SceneAnalysisResult(totalDuration, emptyList(), emptyList())
+            val candidates = SceneDetector.buildSceneFallbackWindows(
+                analysis = fallbackSrc,
+                targetCount = targetClipCount * 2,
+                minSeconds = padMin,
+                maxSeconds = padMax
+            )
+            for ((ws, we) in candidates) {
+                if (dedupedList.size >= targetClipCount) break
+                val overlapsExisting = dedupedList.any { ex ->
+                    val overlap = min(ex.endSeconds, we) - max(ex.startSeconds, ws)
+                    overlap > 3.0
+                }
+                if (overlapsExisting) continue
+                val vScore = sceneAnalysis?.visualActivityScore(ws, we) ?: 62
+                dedupedList.add(
+                    RankedHighlight(
+                        rank = 0,
+                        title = "Highlight ${PromptParser.formatSeconds(ws)}–${PromptParser.formatSeconds(we)}",
+                        startSeconds = ws,
+                        endSeconds = we,
+                        finalScore = vScore.coerceIn(45, 72),
+                        hookScore = vScore.coerceIn(45, 72),
+                        momentScore = 58,
+                        lookScore = vScore,
+                        energyScore = 60,
+                        paceScore = 60,
+                        grade = gradeForScore(vScore.coerceIn(45, 72)),
+                        reason = "Additional highlight added from scene/timing coverage to match requested clip count.",
+                        firstLine = "",
+                        onScreen = if (sceneAnalysis != null) "Scene transition" else ""
+                    )
+                )
+            }
+        }
+
+        val deduped = dedupedList
+            .sortedByDescending { it.finalScore }
             .take(targetClipCount)
             .mapIndexed { idx, h -> h.copy(rank = idx + 1) }
 
