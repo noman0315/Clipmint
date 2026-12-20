@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +46,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -157,6 +159,8 @@ fun CreateScreen(
     var otherWordsColor by remember { mutableStateOf("") }
     var captionPlacementLabel by remember { mutableStateOf("Bottom") }
     var captionSize by remember { mutableStateOf("m") }
+    var selectedLayoutMode by remember { mutableStateOf("auto") }
+    var autoEmojisEnabled by remember { mutableStateOf(true) }
     var selectedSrtUri by remember { mutableStateOf<Uri?>(null) }
     var selectedSrtName by remember { mutableStateOf<String?>(null) }
     val localCtx = androidx.compose.ui.platform.LocalContext.current
@@ -854,8 +858,16 @@ fun CreateScreen(
                     ).forEach { (id, label) ->
                         FilterChip(
                             selected = selectedKind == id,
-                            onClick = { selectedKind = id },
-                            label = { Text(label) }
+                            onClick = {
+                                selectedKind = id
+                                if (id == "stream") {
+                                    selectedLayoutMode = "stacked"
+                                }
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag(
+                                if (id == null) "create_kind_auto" else "create_kind_$id"
+                            )
                         )
                     }
                 }
@@ -1075,6 +1087,68 @@ fun CreateScreen(
                         )
                     }
                 }
+
+                // Auto emojis checkbox
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { autoEmojisEnabled = !autoEmojisEnabled }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = autoEmojisEnabled,
+                        onCheckedChange = { autoEmojisEnabled = it },
+                        modifier = Modifier.testTag("create_auto_emojis_checkbox")
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto emojis in captions",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = "Adds matching emojis next to key spoken words",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Screen layout / Split screen auto-detection
+                Text("Screen layout (9:16)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        "auto" to "Auto",
+                        "stacked" to "Split screen",
+                        "facetrack" to "Face track",
+                        "center" to "Center"
+                    ).forEach { (id, label) ->
+                        FilterChip(
+                            selected = selectedLayoutMode == id,
+                            onClick = { selectedLayoutMode = id },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("create_layout_$id")
+                        )
+                    }
+                }
+                Text(
+                    text = when (selectedLayoutMode) {
+                        "stacked" -> "Checks for a creator face on the PC screen. If detected, face stays on top and the full computer screen stays on bottom in 9:16; otherwise falls back to center."
+                        "auto" -> "Automatically uses split screen (face top, screen bottom) when a creator/webcam face is detected."
+                        "facetrack" -> "Keeps the detected speaker face centered inside the frame."
+                        else -> "Center-crops the video cleanly to the chosen aspect ratio."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -1092,9 +1166,10 @@ fun CreateScreen(
             captionPlacement = currentPlacementValue,
             captionSize = captionSize,
             aspectRatio = selectedAspectRatio,
+            layoutMode = selectedLayoutMode,
             cutPauses = true,
             punchIns = true,
-            showEmojis = true,
+            showEmojis = autoEmojisEnabled,
             addSfx = true,
             useCustomSfxAuto = true,
             musicLevel = "medium"

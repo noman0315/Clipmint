@@ -382,7 +382,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 captionSize = opts.captionSize,
                                 captionPlacement = opts.captionPlacement,
                                 words = clipWords,
-                                layoutMode = clip.layout,
+                                layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
                                 encoderMode = settings.value.videoEncoder,
                                 editOptions = opts
                             ),

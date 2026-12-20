@@ -330,7 +330,7 @@ fun ClipEditorCard(
                         listOf(
                             "auto" to "Auto",
                             "facetrack" to "Face-track",
-                            "stacked" to "Stacked",
+                            "stacked" to "Split screen",
                             "center" to "Center"
                         ).forEach { (id, label) ->
                             FilterChip(

@@ -17,20 +17,24 @@ object AutoEditPlanner {
     )
 
     private val EMOJI_RULES: List<Pair<Set<String>, String>> = listOf(
-        setOf("fire", "lit", "insane", "viral", "blazing", "hot") to "🔥",
+        setOf("fire", "lit", "insane", "viral", "blazing", "hot", "boom") to "🔥",
         setOf("money", "cash", "dollar", "dollars", "rich", "profit", "income", "million", "billion") to "💰",
-        setOf("shock", "shocked", "omg", "crazy", "wild", "unbelievable", "wtf") to "😱",
+        setOf("shock", "shocked", "omg", "crazy", "wild", "unbelievable", "wtf", "wow", "whoa") to "😱",
         setOf("laugh", "funny", "lol", "hilarious", "joke", "comedy", "haha") to "😂",
-        setOf("win", "won", "winner", "best", "champion", "crown", "trophy", "goal") to "🏆",
-        setOf("danger", "warning", "stop", "mistake", "fail", "wrong", "never") to "⚠️",
-        setOf("love", "heart", "amazing", "awesome", "favorite") to "❤️",
-        setOf("brain", "smart", "idea", "mind", "secret", "hack", "genius", "think") to "🧠",
+        setOf("win", "won", "winner", "best", "champion", "crown", "trophy", "goal", "pro") to "🏆",
+        setOf("danger", "warning", "stop", "mistake", "fail", "wrong", "never", "scam", "rage", "angry") to "⚠️",
+        setOf("love", "heart", "amazing", "awesome", "favorite", "like") to "❤️",
+        setOf("brain", "smart", "idea", "mind", "secret", "hack", "genius", "think", "code", "ai") to "🧠",
         setOf("fast", "speed", "rocket", "boost", "grow", "explode", "skyrocket") to "🚀",
         setOf("hundred", "perfect", "true", "facts", "exactly", "definitely") to "💯",
-        setOf("dead", "skull", "rip", "killed", "destroyed") to "💀",
+        setOf("dead", "skull", "rip", "killed", "destroyed", "noob") to "💀",
         setOf("time", "clock", "minute", "second", "hours", "today", "now") to "⏰",
         setOf("music", "song", "beat", "sing", "audio") to "🎵",
-        setOf("game", "gaming", "clutch", "headshot", "level", "boss") to "🎮",
+        setOf("game", "gaming", "clutch", "headshot", "level", "boss", "stream", "live") to "🎮",
+        setOf("pc", "computer", "screen", "laptop", "setup", "desk") to "💻",
+        setOf("sad", "cry", "crying", "hurt", "sorry", "lost") to "😢",
+        setOf("subscribe", "follow", "bell", "channel") to "🔔",
+        setOf("bro", "bhai", "dude", "man", "guys") to "🙌",
         setOf("clap", "bravo", "respect", "legend", "epic") to "👏"
     )
 

@@ -98,9 +98,14 @@ object ClipRenderer {
                 endSeconds = effEnd,
                 requestedMode = effLayout
             )
-            // Apply user drag-crop overrides if not strictly auto
+            // Preserve ML Kit's detected webcam face box / facetrack center unless the user dragged sliders
+            val hasCustomWebcamBox =
+                kotlin.math.abs(opts.webcamBoxLeft - 0.68f) > 0.01f ||
+                    kotlin.math.abs(opts.webcamBoxTop - 0.02f) > 0.01f
+            val hasCustomCropX = kotlin.math.abs(opts.frameCropX - 0.5f) > 0.01f
+
             val layoutPlan = when {
-                effLayout == "stacked" -> baseLayout.copy(
+                effLayout == "stacked" && hasCustomWebcamBox -> baseLayout.copy(
                     layoutMode = "stacked",
                     webcamBoxNorm = NormRect(
                         left = opts.webcamBoxLeft.coerceIn(0f, 0.72f),
@@ -109,9 +114,10 @@ object ClipRenderer {
                         height = 0.28f
                     )
                 )
+                effLayout == "stacked" -> baseLayout
                 effLayout == "center" || effLayout == "facetrack" -> baseLayout.copy(
                     layoutMode = effLayout,
-                    cropCenterXFraction = opts.frameCropX.coerceIn(0f, 1f)
+                    cropCenterXFraction = if (hasCustomCropX) opts.frameCropX.coerceIn(0f, 1f) else baseLayout.cropCenterXFraction
                 )
                 else -> baseLayout
             }
@@ -428,15 +434,17 @@ object ClipRenderer {
 
         // Base layout crop/scale
         if (layoutPlan.layoutMode == "stacked" && layoutPlan.webcamBoxNorm != null) {
-            val topH = (outH * 0.42).roundToInt().let { if (it % 2 == 0) it else it + 1 }
+            val topH = (outH * 0.44).roundToInt().let { if (it % 2 == 0) it else it + 1 }
             val botH = outH - topH
             val wb = layoutPlan.webcamBoxNorm
             filters.add("[$vLabel]split=2[vtop][vbot]")
+            // Top panel: creator face/webcam cropped close and clearly visible
             filters.add(
                 "[vtop]crop=iw*${fmt(wb.width.toDouble())}:ih*${fmt(wb.height.toDouble())}:iw*${fmt(wb.left.toDouble())}:ih*${fmt(wb.top.toDouble())}," +
                     "scale=$outW:$topH:force_original_aspect_ratio=increase,crop=$outW:$topH[cam]"
             )
-            filters.add("[vbot]scale=$outW:$botH:force_original_aspect_ratio=increase,crop=$outW:$botH[game]")
+            // Bottom panel: full PC/computer screen preserved with no side cut-off
+            filters.add("[vbot]scale=$outW:$botH:force_original_aspect_ratio=decrease,pad=$outW:$botH:(ow-iw)/2:(oh-ih)/2:black[game]")
             filters.add("[cam][game]vstack=inputs=2[vlay]")
         } else {
             val cx = layoutPlan.cropCenterXFraction.coerceIn(0f, 1f)
@@ -585,7 +593,7 @@ object ClipRenderer {
         val vfChain = mutableListOf<String>()
 
         if (layoutPlan.layoutMode == "stacked" && layoutPlan.webcamBoxNorm != null) {
-            val topH = (outH * 0.42).roundToInt().let { if (it % 2 == 0) it else it + 1 }
+            val topH = (outH * 0.44).roundToInt().let { if (it % 2 == 0) it else it + 1 }
             val botH = outH - topH
             val wb = layoutPlan.webcamBoxNorm
             val assEscape = assFile?.let { escapeFilterPath(it.absolutePath) }
@@ -594,7 +602,7 @@ object ClipRenderer {
                 "[0:v]split=2[vtop][vbot];" +
                     "[vtop]crop=iw*${fmt(wb.width.toDouble())}:ih*${fmt(wb.height.toDouble())}:iw*${fmt(wb.left.toDouble())}:ih*${fmt(wb.top.toDouble())}," +
                     "scale=$outW:$topH:force_original_aspect_ratio=increase,crop=$outW:$topH[cam];" +
-                    "[vbot]scale=$outW:$botH:force_original_aspect_ratio=increase,crop=$outW:$botH[game];" +
+                    "[vbot]scale=$outW:$botH:force_original_aspect_ratio=decrease,pad=$outW:$botH:(ow-iw)/2:(oh-ih)/2:black[game];" +
                     "[cam][game]vstack=inputs=2$subSuffix[vout]"
 
             return buildList {
