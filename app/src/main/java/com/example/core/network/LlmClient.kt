@@ -28,6 +28,7 @@ object LlmClient {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
@@ -114,6 +115,8 @@ object LlmClient {
         userPrompt: String,
         temperature: Double
     ): Result<String> = try {
+        val cleanKey = apiKey.replace(Regex("[\\r\\n\\s]+"), "")
+        val cleanModel = model.replace(Regex("[\\r\\n\\s]+"), "")
         val request = when (provider) {
             AiProvider.GEMINI -> {
                 val payload = JSONObject()
@@ -129,7 +132,7 @@ object LlmClient {
                     )
                     .put("generationConfig", JSONObject().put("temperature", temperature))
                 Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=$cleanKey")
                     .post(payload.toString().toRequestBody(jsonMedia))
                     .build()
             }
@@ -142,7 +145,7 @@ object LlmClient {
                     .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userPrompt)))
                 Request.Builder()
                     .url("https://api.anthropic.com/v1/messages")
-                    .header("x-api-key", apiKey)
+                    .header("x-api-key", cleanKey)
                     .header("anthropic-version", "2023-06-01")
                     .post(payload.toString().toRequestBody(jsonMedia))
                     .build()
@@ -150,7 +153,7 @@ object LlmClient {
             AiProvider.OLLAMA -> {
                 val clean = ollamaUrl.trim().trimEnd('/')
                 val payload = JSONObject()
-                    .put("model", model)
+                    .put("model", cleanModel)
                     .put("stream", false)
                     .put("system", systemPrompt)
                     .put("prompt", userPrompt)
@@ -170,12 +173,12 @@ object LlmClient {
                     .put(JSONObject().put("role", "system").put("content", systemPrompt))
                     .put(JSONObject().put("role", "user").put("content", userPrompt))
                 val payload = JSONObject()
-                    .put("model", model)
+                    .put("model", cleanModel)
                     .put("temperature", temperature)
                     .put("messages", messages)
                 Request.Builder()
                     .url(endpoint)
-                    .header("Authorization", "Bearer $apiKey")
+                    .header("Authorization", "Bearer $cleanKey")
                     .post(payload.toString().toRequestBody(jsonMedia))
                     .build()
             }
@@ -202,7 +205,9 @@ object LlmClient {
             if (text.isBlank()) Result.failure(IllegalStateException("Empty model response"))
             else Result.success(text)
         }
-    } catch (e: Exception) {
-        Result.failure(e)
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(IllegalStateException(t.message ?: t.javaClass.simpleName))
     }
 }

@@ -81,27 +81,33 @@ data class PipelineProgressUi(
 )
 
 object TranscriptJsonCodec {
+    private fun finiteOrZero(v: Double): Double = if (v.isFinite() && v >= 0.0) v else 0.0
+
     fun toJson(chunk: TranscriptChunkResult): String {
         val root = JSONObject()
         root.put("language", chunk.language)
         root.put("text", chunk.text)
         val segArr = JSONArray()
         chunk.segments.forEach { s ->
+            val st = finiteOrZero(s.start)
+            val en = finiteOrZero(s.end).coerceAtLeast(st)
             segArr.put(
                 JSONObject()
                     .put("text", s.text)
-                    .put("start", s.start)
-                    .put("end", s.end)
+                    .put("start", st)
+                    .put("end", en)
             )
         }
         root.put("segments", segArr)
         val wordArr = JSONArray()
         chunk.words.forEach { w ->
+            val st = finiteOrZero(w.start)
+            val en = finiteOrZero(w.end).coerceAtLeast(st)
             wordArr.put(
                 JSONObject()
                     .put("word", w.word)
-                    .put("start", w.start)
-                    .put("end", w.end)
+                    .put("start", st)
+                    .put("end", en)
             )
         }
         root.put("words", wordArr)
@@ -116,11 +122,13 @@ object TranscriptJsonCodec {
             val arr = root.optJSONArray("segments") ?: return@buildList
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val st = finiteOrZero(obj.optDouble("start", 0.0))
+                val en = finiteOrZero(obj.optDouble("end", st)).coerceAtLeast(st)
                 add(
                     TranscriptSegment(
                         text = obj.optString("text", ""),
-                        start = obj.optDouble("start", 0.0),
-                        end = obj.optDouble("end", 0.0)
+                        start = st,
+                        end = en
                     )
                 )
             }
@@ -129,11 +137,13 @@ object TranscriptJsonCodec {
             val arr = root.optJSONArray("words") ?: return@buildList
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val st = finiteOrZero(obj.optDouble("start", 0.0))
+                val en = finiteOrZero(obj.optDouble("end", st)).coerceAtLeast(st)
                 add(
                     TranscriptWord(
                         word = obj.optString("word", ""),
-                        start = obj.optDouble("start", 0.0),
-                        end = obj.optDouble("end", 0.0)
+                        start = st,
+                        end = en
                     )
                 )
             }

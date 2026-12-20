@@ -63,6 +63,7 @@ object Phase2PipelineRunner {
         settings: AppSettings,
         isStopped: () -> Boolean,
         customSrtUri: String? = null,
+        keepForegroundAlive: Boolean = false,
         onUiUpdate: (PipelineProgressUi) -> Unit
     ) = withContext(Dispatchers.IO) {
         val startTimeMs = System.currentTimeMillis()
@@ -247,11 +248,15 @@ object Phase2PipelineRunner {
                     transcriptPath = finalTranscriptFile.absolutePath,
                     isActive = false
                 )
-                PipelineForegroundService.finish(
-                    context,
-                    "ClipMint subtitles imported",
-                    "$currentTitle (${parsed.words.size} words)"
-                )
+                if (keepForegroundAlive) {
+                    PipelineForegroundService.update(context, "ClipMint • Ranking next", "$currentTitle (${parsed.words.size} words)", 100)
+                } else {
+                    PipelineForegroundService.finish(
+                        context,
+                        "ClipMint subtitles imported",
+                        "$currentTitle (${parsed.words.size} words)"
+                    )
+                }
                 return@withContext
             }
 
@@ -490,11 +495,15 @@ object Phase2PipelineRunner {
                 transcriptPath = finalTranscriptFile.absolutePath,
                 isActive = false
             )
-            PipelineForegroundService.finish(
-                context,
-                "ClipMint transcript ready",
-                "$currentTitle (${merged.words.size} words)"
-            )
+            if (keepForegroundAlive) {
+                PipelineForegroundService.update(context, "ClipMint • Ranking next", "$currentTitle (${merged.words.size} words)", 100)
+            } else {
+                PipelineForegroundService.finish(
+                    context,
+                    "ClipMint transcript ready",
+                    "$currentTitle (${merged.words.size} words)"
+                )
+            }
         } catch (_: CancellationException) {
             log("Run paused/stopped. Completed checkpoints were kept.")
             emit(
@@ -504,16 +513,16 @@ object Phase2PipelineRunner {
                 isActive = false
             )
             PipelineForegroundService.stop(context)
-        } catch (e: Exception) {
-            log("Unexpected error: ${e.message}")
+        } catch (t: Throwable) {
+            log("Unexpected error (${t.javaClass.simpleName}): ${t.message}")
             emit(
                 stage = "failed",
                 percent = 0,
                 message = "Pipeline error",
-                error = e.message ?: "Unknown error",
+                error = t.message ?: "Unknown error (${t.javaClass.simpleName})",
                 isActive = false
             )
-            PipelineForegroundService.finish(context, "ClipMint failed", e.message ?: "Pipeline error")
+            PipelineForegroundService.finish(context, "ClipMint failed", t.message ?: "Pipeline error")
         }
     }
 }

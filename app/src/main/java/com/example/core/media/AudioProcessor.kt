@@ -23,17 +23,19 @@ object AudioProcessor {
     const val DEFAULT_OVERLAP_SECONDS = 4.0
 
     fun getMediaDurationSeconds(file: File): Double {
-        val retriever = MediaMetadataRetriever()
+        var retriever: MediaMetadataRetriever? = null
         return try {
+            if (!file.exists() || file.length() == 0L) return 0.0
+            retriever = MediaMetadataRetriever()
             retriever.setDataSource(file.absolutePath)
             val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            ms / 1000.0
-        } catch (_: Exception) {
+            (ms / 1000.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        } catch (_: Throwable) {
             0.0
         } finally {
             try {
-                retriever.release()
-            } catch (_: Exception) {
+                retriever?.release()
+            } catch (_: Throwable) {
                 // Ignore
             }
         }

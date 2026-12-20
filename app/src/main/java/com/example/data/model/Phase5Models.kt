@@ -99,20 +99,23 @@ data class ClipEditOptions(
                     if (idx != null) overrides[idx] = overridesObj.optString(k, "")
                 }
             }
+            fun safeOptDouble(key: String, fallback: Double): Double =
+                obj.optDouble(key, fallback).takeIf { it.isFinite() } ?: fallback
+
             return ClipEditOptions(
-                trimStartSeconds = if (obj.has("trimStartSeconds")) obj.optDouble("trimStartSeconds") else null,
-                trimEndSeconds = if (obj.has("trimEndSeconds")) obj.optDouble("trimEndSeconds") else null,
+                trimStartSeconds = if (obj.has("trimStartSeconds") && !obj.isNull("trimStartSeconds")) obj.optDouble("trimStartSeconds", Double.NaN).takeIf { it.isFinite() } else null,
+                trimEndSeconds = if (obj.has("trimEndSeconds") && !obj.isNull("trimEndSeconds")) obj.optDouble("trimEndSeconds", Double.NaN).takeIf { it.isFinite() } else null,
                 captionPreset = obj.optString("captionPreset", "bold"),
                 captionFont = obj.optString("captionFont", ""),
                 spokenWordColor = obj.optString("spokenWordColor", ""),
                 otherWordsColor = obj.optString("otherWordsColor", ""),
                 captionSize = obj.optString("captionSize", "m"),
-                captionPlacement = obj.optDouble("captionPlacement", PLACEMENT_BOTTOM),
+                captionPlacement = safeOptDouble("captionPlacement", PLACEMENT_BOTTOM).coerceIn(0.18, 0.88),
                 aspectRatio = obj.optString("aspectRatio", "9:16"),
                 layoutMode = obj.optString("layoutMode", "auto"),
-                frameCropX = obj.optDouble("frameCropX", 0.5).toFloat(),
-                webcamBoxLeft = obj.optDouble("webcamBoxLeft", 0.68).toFloat(),
-                webcamBoxTop = obj.optDouble("webcamBoxTop", 0.02).toFloat(),
+                frameCropX = safeOptDouble("frameCropX", 0.5).toFloat().coerceIn(0f, 1f),
+                webcamBoxLeft = safeOptDouble("webcamBoxLeft", 0.68).toFloat().coerceIn(0f, 0.72f),
+                webcamBoxTop = safeOptDouble("webcamBoxTop", 0.02).toFloat().coerceIn(0f, 0.72f),
                 hookLine = obj.optString("hookLine", ""),
                 persistentTitle = obj.optString("persistentTitle", ""),
                 cutPauses = obj.optBoolean("cutPauses", false),
@@ -126,7 +129,7 @@ data class ClipEditOptions(
                 logoCorner = obj.optString("logoCorner", "top_right"),
                 musicPath = obj.optString("musicPath").takeIf { it.isNotBlank() },
                 musicLevel = obj.optString("musicLevel", "medium"),
-                musicVolume = obj.optDouble("musicVolume", 0.20).toFloat(),
+                musicVolume = safeOptDouble("musicVolume", 0.20).toFloat().coerceIn(0f, 1f),
                 duckMusic = obj.optBoolean("duckMusic", true),
                 reactionEmoji = obj.optString("reactionEmoji", ""),
                 reactionImagePath = obj.optString("reactionImagePath").takeIf { it.isNotBlank() },

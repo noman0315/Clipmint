@@ -62,13 +62,15 @@ data class SceneAnalysisResult(
 
     fun toJson(): String {
         val cutsArr = JSONArray()
-        sceneCuts.forEach { cutsArr.put(it) }
+        sceneCuts.filter { it.isFinite() && it >= 0.0 }.forEach { cutsArr.put(it) }
         val silArr = JSONArray()
         silences.forEach { s ->
-            silArr.put(JSONObject().put("start", s.start).put("end", s.end))
+            val st = if (s.start.isFinite() && s.start >= 0.0) s.start else 0.0
+            val en = if (s.end.isFinite() && s.end >= st) s.end else st
+            silArr.put(JSONObject().put("start", st).put("end", en))
         }
         return JSONObject()
-            .put("duration_seconds", durationSeconds)
+            .put("duration_seconds", if (durationSeconds.isFinite() && durationSeconds >= 0.0) durationSeconds else 0.0)
             .put("scene_cuts", cutsArr)
             .put("silences", silArr)
             .toString()
@@ -77,22 +79,25 @@ data class SceneAnalysisResult(
     companion object {
         fun fromJson(raw: String): SceneAnalysisResult? = try {
             val o = JSONObject(raw)
-            val dur = o.optDouble("duration_seconds", 0.0)
+            val dur = o.optDouble("duration_seconds", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             val cutsArr = o.optJSONArray("scene_cuts") ?: JSONArray()
             val cuts = buildList {
                 for (i in 0 until cutsArr.length()) {
-                    add(cutsArr.optDouble(i))
+                    val v = cutsArr.optDouble(i, Double.NaN)
+                    if (v.isFinite() && v >= 0.0) add(v)
                 }
             }
             val silArr = o.optJSONArray("silences") ?: JSONArray()
             val silences = buildList {
                 for (i in 0 until silArr.length()) {
                     val s = silArr.optJSONObject(i) ?: continue
-                    add(SilenceRange(s.optDouble("start", 0.0), s.optDouble("end", 0.0)))
+                    val st = s.optDouble("start", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                    val en = s.optDouble("end", st).takeIf { it.isFinite() && it >= st } ?: st
+                    add(SilenceRange(st, en))
                 }
             }
             SceneAnalysisResult(dur, cuts, silences)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -116,69 +121,87 @@ object SceneDetector {
         sceneThreshold: Double = 0.28,
         onProgress: (String) -> Unit = {}
     ): SceneAnalysisResult = withContext(Dispatchers.IO) {
-        val cacheFile = File(runDir, "scenes.json")
-        if (cacheFile.exists() && cacheFile.length() > 10L) {
-            SceneAnalysisResult.fromJson(cacheFile.readText())?.let { cached ->
-                return@withContext cached
-            }
-        }
-
-        val duration = AudioProcessor.getMediaDurationSeconds(videoFile)
-        if (!videoFile.exists() || duration <= 0.5) {
-            return@withContext SceneAnalysisResult(duration, emptyList(), emptyList())
-        }
-
-        onProgress("Detecting visual scene cuts...")
-        val sceneArgs = listOf(
-            "-hide_banner",
-            "-i", videoFile.absolutePath,
-            "-vf", "fps=4,scale=160:-2,select='gt(scene,$sceneThreshold)',showinfo",
-            "-an",
-            "-f", "null",
-            "-"
-        )
-        val sceneRes = MediaEngineManager.runFfmpeg(
-            context = context,
-            args = sceneArgs,
-            processId = "${processId}_visual",
-            totalDurationSeconds = duration
-        ) { pct, _ ->
-            if (pct % 15 == 0 || pct >= 95) {
-                onProgress("Scanning scenes ($pct%)...")
-            }
-        }
-        val rawCuts = parseSceneCuts(sceneRes.output, minGapSeconds = 0.6)
-
-        // Reuse extracted FLAC if available for much faster silence detection
-        val audioTarget = audioFile?.takeIf { it.exists() && it.length() > 4096L } ?: videoFile
-        onProgress("Scanning audio pauses & peaks...")
-        val silenceArgs = listOf(
-            "-hide_banner",
-            "-i", audioTarget.absolutePath,
-            "-vn",
-            "-af", "silencedetect=noise=-30dB:d=0.45",
-            "-f", "null",
-            "-"
-        )
-        val silenceRes = MediaEngineManager.runFfmpeg(
-            context = context,
-            args = silenceArgs,
-            processId = "${processId}_silence",
-            totalDurationSeconds = duration
-        ) { _, _ -> }
-        val silences = parseSilences(silenceRes.output, duration)
-
-        val result = SceneAnalysisResult(
-            durationSeconds = duration,
-            sceneCuts = rawCuts,
-            silences = silences
-        )
         try {
-            cacheFile.writeText(result.toJson())
-        } catch (_: Exception) {
-            // Non-fatal cache write error
+            val cacheFile = File(runDir, "scenes.json")
+            if (cacheFile.exists() && cacheFile.length() in 11L..2_000_000L) {
+                try {
+                    SceneAnalysisResult.fromJson(cacheFile.readText())?.let { cached ->
+                        return@withContext cached
+                    }
+                } catch (_: Throwable) {
+                    // Corrupt cache — ignore and re-scan
+                }
+            }
+
+            val duration = AudioProcessor.getMediaDurationSeconds(videoFile)
+            if (!videoFile.exists() || !duration.isFinite() || duration <= 0.5) {
+                return@withContext SceneAnalysisResult(duration.takeIf { it.isFinite() } ?: 0.0, emptyList(), emptyList())
+            }
+
+            val scanCapSec = min(duration, 1800.0)
+            onProgress("Detecting visual scene cuts...")
+            val sceneArgs = listOf(
+                "-hide_banner",
+                "-threads", "2",
+                "-t", String.format(java.util.Locale.US, "%.1f", scanCapSec),
+                "-i", videoFile.absolutePath,
+                "-vf", "fps=2,scale=160:-2,select='gt(scene,$sceneThreshold)',showinfo",
+                "-an",
+                "-f", "null",
+                "-"
+            )
+            val sceneRes = MediaEngineManager.runFfmpeg(
+                context = context,
+                args = sceneArgs,
+                processId = "${processId}_visual",
+                totalDurationSeconds = scanCapSec,
+                timeoutSeconds = 45L
+            ) { pct, _ ->
+                if (pct % 20 == 0 || pct >= 95) {
+                    onProgress("Scanning scenes ($pct%)...")
+                }
+            }
+            val rawCuts = parseSceneCuts(sceneRes.output, minGapSeconds = 0.6)
+
+            // Reuse extracted FLAC if available for much faster silence detection
+            val audioTarget = audioFile?.takeIf { it.exists() && it.length() > 4096L } ?: videoFile
+            onProgress("Scanning audio pauses & peaks...")
+            val silenceArgs = listOf(
+                "-hide_banner",
+                "-threads", "1",
+                "-t", String.format(java.util.Locale.US, "%.1f", scanCapSec),
+                "-i", audioTarget.absolutePath,
+                "-vn",
+                "-af", "silencedetect=noise=-30dB:d=0.45",
+                "-f", "null",
+                "-"
+            )
+            val silenceRes = MediaEngineManager.runFfmpeg(
+                context = context,
+                args = silenceArgs,
+                processId = "${processId}_silence",
+                totalDurationSeconds = scanCapSec,
+                timeoutSeconds = 30L
+            ) { _, _ -> }
+            val silences = parseSilences(silenceRes.output, duration)
+
+            val result = SceneAnalysisResult(
+                durationSeconds = duration,
+                sceneCuts = rawCuts,
+                silences = silences
+            )
+            try {
+                cacheFile.writeText(result.toJson())
+            } catch (_: Throwable) {
+                // Non-fatal cache write error
+            }
+            result
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            val safeDur = AudioProcessor.getMediaDurationSeconds(videoFile)
+            SceneAnalysisResult(safeDur, emptyList(), emptyList())
         }
-        result
     }
 
     internal fun parseSceneCuts(ffmpegOutput: String, minGapSeconds: Double = 0.6): List<Double> {
@@ -222,33 +245,41 @@ object SceneDetector {
      */
     fun annotateTranscriptSegments(
         segments: List<TranscriptSegment>,
-        analysis: SceneAnalysisResult?
+        analysis: SceneAnalysisResult?,
+        maxChars: Int = 24_000
     ): String {
-        if (analysis == null || analysis.sceneCuts.isEmpty()) {
-            return segments.joinToString("\n") { s ->
-                String.format("[%.1fs - %.1fs] %s", s.start, s.end, s.text.trim())
-            }
-        }
         val sb = StringBuilder()
+        if (analysis == null || analysis.sceneCuts.isEmpty()) {
+            for (s in segments) {
+                if (sb.length >= maxChars) break
+                val start = if (s.start.isFinite()) s.start else 0.0
+                val end = if (s.end.isFinite()) s.end else start
+                sb.append(String.format(java.util.Locale.US, "[%.1fs - %.1fs] %s\n", start, end, s.text.trim()))
+            }
+            return sb.toString().trim().take(maxChars)
+        }
         var lastCutIdx = 0
         val cuts = analysis.sceneCuts
         for (s in segments) {
-            while (lastCutIdx < cuts.size && cuts[lastCutIdx] < s.start - 0.1) {
+            if (sb.length >= maxChars) break
+            val start = if (s.start.isFinite()) s.start else 0.0
+            val end = if (s.end.isFinite()) s.end else start
+            while (lastCutIdx < cuts.size && cuts[lastCutIdx] < start - 0.1) {
                 lastCutIdx++
             }
             var cutsInside = 0
             var scan = lastCutIdx
-            while (scan < cuts.size && cuts[scan] <= s.end + 0.1) {
+            while (scan < cuts.size && cuts[scan] <= end + 0.1) {
                 cutsInside++
                 scan++
             }
-            if (cutsInside > 0 && s.start > 0.5) {
-                sb.append(String.format(">>> SCENE CUT at %.1fs (%d cut(s) nearby) <<<\n", cuts[lastCutIdx], cutsInside))
+            if (cutsInside > 0 && start > 0.5) {
+                sb.append(String.format(java.util.Locale.US, ">>> SCENE CUT at %.1fs (%d cut(s) nearby) <<<\n", cuts[lastCutIdx], cutsInside))
             }
-            sb.append(String.format("[%.1fs - %.1fs] %s\n", s.start, s.end, s.text.trim()))
+            sb.append(String.format(java.util.Locale.US, "[%.1fs - %.1fs] %s\n", start, end, s.text.trim()))
             lastCutIdx = scan
         }
-        return sb.toString().trim()
+        return sb.toString().trim().take(maxChars)
     }
 
     /**
@@ -261,29 +292,32 @@ object SceneDetector {
         maxSeconds: Double
     ): List<Pair<Double, Double>> {
         val dur = analysis.durationSeconds
-        if (dur < 2.0) return emptyList()
-        val ideal = ((minSeconds + maxSeconds) / 2.0).coerceIn(4.0, dur)
+        if (!dur.isFinite() || dur < 2.0) return emptyList()
+        val safeMin = minSeconds.takeIf { it.isFinite() }?.coerceIn(1.0, dur) ?: min(4.0, dur)
+        val safeMax = maxSeconds.takeIf { it.isFinite() }?.coerceIn(safeMin, dur) ?: max(safeMin, dur)
+        val idealLow = min(4.0, dur)
+        val ideal = ((safeMin + safeMax) / 2.0).coerceIn(idealLow, dur)
+        val safeCount = max(1, targetCount)
         val anchorPoints = if (analysis.sceneCuts.isNotEmpty()) {
-            analysis.sceneCuts.filter { it + minSeconds <= dur }
+            analysis.sceneCuts.filter { it.isFinite() && it + safeMin <= dur }
         } else {
-            val step = max(ideal, dur / max(1, targetCount))
-            generateSequence(0.0) { it + step }.takeWhile { it + min(minSeconds, dur) <= dur }.toList()
+            val step = max(ideal, dur / safeCount)
+            generateSequence(0.0) { it + step }.takeWhile { it + min(safeMin, dur) <= dur }.toList()
         }
         val windows = mutableListOf<Pair<Double, Double>>()
         for (start in anchorPoints) {
             if (windows.any { abs(it.first - start) < ideal * 0.65 }) continue
             val rawEnd = min(dur, start + ideal)
             val snappedEnd = analysis.nearestCut(rawEnd, maxDelta = 1.5)
-                ?.takeIf { it - start in minSeconds..maxSeconds }
+                ?.takeIf { it - start in safeMin..safeMax }
                 ?: rawEnd
-            val clampedEnd = snappedEnd.coerceIn(
-                min(dur, start + minSeconds),
-                min(dur, start + maxSeconds)
-            )
-            if (clampedEnd - start >= 3.0) {
+            val lowBound = min(dur, start + safeMin)
+            val highBound = max(lowBound, min(dur, start + safeMax))
+            val clampedEnd = snappedEnd.coerceIn(lowBound, highBound)
+            if (clampedEnd - start >= min(3.0, dur)) {
                 windows.add(start to clampedEnd)
             }
-            if (windows.size >= targetCount) break
+            if (windows.size >= safeCount) break
         }
         return windows
     }

@@ -256,6 +256,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     settings = settings.value,
                     isStopped = { pipelineStopped },
                     customSrtUri = customSrtUri,
+                    keepForegroundAlive = true,
                     onUiUpdate = { ui -> _pipelineState.value = ui }
                 )
 
@@ -285,8 +286,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val transcriptFile = File(doneUi.transcriptPath)
                 val transcript = try {
                     TranscriptJsonCodec.fromJson(transcriptFile.readText())
-                } catch (e: Exception) {
-                    _rankingStatus.value = "Failed to read transcript: ${e.message}"
+                } catch (t: Throwable) {
+                    _rankingStatus.value = "Failed to read transcript: ${t.message}"
                     _rankingInProgress.value = false
                     com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint failed", "Could not read transcript.")
                     return@launch
@@ -580,6 +581,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SourceDownloader.cancel("run_$activeId")
             MediaEngineManager.cancelFfmpeg("run_${activeId}_audio")
             MediaEngineManager.cancelFfmpeg("run_${activeId}_split")
+            MediaEngineManager.cancelFfmpeg("rank_scene_${activeId}_visual")
+            MediaEngineManager.cancelFfmpeg("rank_scene_${activeId}_silence")
         }
         val activeRenderId = _renderingClipId.value
         if (activeRenderId != null) {
@@ -628,19 +631,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!currentSettings.hasKeyFor(currentSettings.primaryProvider)) return
 
         viewModelScope.launch {
-            val layoutPrompt = ClipMintPrompts.buildLayoutPrompt(
-                userPrompt = prompt,
-                defaultClips = defaultClips,
-                fontsList = "Montserrat Black, Anton, Bebas Neue, Poppins Black, Archivo Black, Lilita One, Luckiest Guy, Bangers, Permanent Marker, Bungee"
-            )
-            val res = LlmClient.generateText(
-                settings = currentSettings,
-                systemPrompt = "You parse user video clipping requests into JSON settings.",
-                userPrompt = layoutPrompt,
-                temperature = 0.1
-            )
-            res.onSuccess { resp ->
-                _parsedPrompt.value = PromptParser.mergeWithLlmJson(local, resp.text)
+            try {
+                val layoutPrompt = ClipMintPrompts.buildLayoutPrompt(
+                    userPrompt = prompt,
+                    defaultClips = defaultClips,
+                    fontsList = "Montserrat Black, Anton, Bebas Neue, Poppins Black, Archivo Black, Lilita One, Luckiest Guy, Bangers, Permanent Marker, Bungee"
+                )
+                val res = LlmClient.generateText(
+                    settings = currentSettings,
+                    systemPrompt = "You parse user video clipping requests into JSON settings.",
+                    userPrompt = layoutPrompt,
+                    temperature = 0.1
+                )
+                res.onSuccess { resp ->
+                    _parsedPrompt.value = PromptParser.mergeWithLlmJson(local, resp.text)
+                }
+            } catch (_: Throwable) {
+                // Keep local parsed plan safely
             }
         }
     }
@@ -673,62 +680,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            val appCtx = getApplication<android.app.Application>()
             _rankingInProgress.value = true
             _rankingStatus.value = "Starting ranking..."
-            val localOptions = PromptParser.parseLocal(userPrompt, _parsedPrompt.value.numClips ?: 5)
-            val cached = _parsedPrompt.value
-            val mergedOptions = localOptions.copy(
-                numClips = localOptions.numClips ?: cached.numClips,
-                minClipSeconds = localOptions.minClipSeconds ?: cached.minClipSeconds,
-                maxClipSeconds = localOptions.maxClipSeconds ?: cached.maxClipSeconds,
-                aspectRatio = localOptions.aspectRatio ?: cached.aspectRatio,
-                contentKind = localOptions.contentKind ?: cached.contentKind,
-                layout = localOptions.layout ?: cached.layout,
-                captionPreset = localOptions.captionPreset ?: cached.captionPreset,
-                captionPosition = localOptions.captionPosition ?: cached.captionPosition,
-                captionSize = localOptions.captionSize ?: cached.captionSize,
-                cutPauses = localOptions.cutPauses ?: cached.cutPauses,
-                punchIns = localOptions.punchIns ?: cached.punchIns,
-                emoji = localOptions.emoji ?: cached.emoji,
-                titleOnScreen = localOptions.titleOnScreen ?: cached.titleOnScreen,
-                hookLine = localOptions.hookLine ?: cached.hookLine
+            com.example.core.media.PipelineForegroundService.start(
+                appCtx,
+                "ClipMint • Ranking highlights",
+                "Analyzing scenes & transcript..."
             )
-            val transcript = try {
-                TranscriptJsonCodec.fromJson(transcriptFile.readText())
-            } catch (e: Exception) {
-                _rankingStatus.value = "Failed to read transcript: ${e.message}"
-                _rankingInProgress.value = false
-                return@launch
-            }
-            val runDir = Phase2PipelineRunner.getRunDir(getApplication(), ui.runId)
-            val sourceFile = runDir.listFiles()?.firstOrNull {
-                it.isFile && it.name.startsWith("source.") &&
-                    it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
-            }
-            val result = HighlightRanker.rankTranscript(
-                settings = settings.value,
-                runDir = runDir,
-                runId = ui.runId,
-                videoTitle = ui.title.ifBlank { "Video" },
-                transcript = transcript,
-                userPrompt = userPrompt,
-                parsedOptions = mergedOptions,
-                explicitKind = explicitKind,
-                context = getApplication(),
-                sourceVideoFile = sourceFile,
-                onProgress = { msg -> _rankingStatus.value = msg }
-            )
-            result.onSuccess { ranked ->
-                val entities = HighlightRanker.toClipEntities(ui.runId, ranked)
-                entities.forEach { entity ->
-                    app.database.clipDao().upsertClip(entity)
+            try {
+                val localOptions = PromptParser.parseLocal(userPrompt, _parsedPrompt.value.numClips ?: 5)
+                val cached = _parsedPrompt.value
+                val mergedOptions = localOptions.copy(
+                    numClips = localOptions.numClips ?: cached.numClips,
+                    minClipSeconds = localOptions.minClipSeconds ?: cached.minClipSeconds,
+                    maxClipSeconds = localOptions.maxClipSeconds ?: cached.maxClipSeconds,
+                    aspectRatio = localOptions.aspectRatio ?: cached.aspectRatio,
+                    contentKind = localOptions.contentKind ?: cached.contentKind,
+                    layout = localOptions.layout ?: cached.layout,
+                    captionPreset = localOptions.captionPreset ?: cached.captionPreset,
+                    captionPosition = localOptions.captionPosition ?: cached.captionPosition,
+                    captionSize = localOptions.captionSize ?: cached.captionSize,
+                    cutPauses = localOptions.cutPauses ?: cached.cutPauses,
+                    punchIns = localOptions.punchIns ?: cached.punchIns,
+                    emoji = localOptions.emoji ?: cached.emoji,
+                    titleOnScreen = localOptions.titleOnScreen ?: cached.titleOnScreen,
+                    hookLine = localOptions.hookLine ?: cached.hookLine
+                )
+                val transcript = try {
+                    TranscriptJsonCodec.fromJson(transcriptFile.readText())
+                } catch (t: Throwable) {
+                    val msg = "Failed to read transcript: ${t.message}"
+                    _rankingStatus.value = msg
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint ranking failed", msg)
+                    return@launch
                 }
-                _rankingStatus.value = "Ranked ${ranked.size} highlight(s)! Open Your Clips tab."
-                onDone(ranked.size)
-            }.onFailure { err ->
-                _rankingStatus.value = err.message ?: "Ranking failed."
+                val runDir = Phase2PipelineRunner.getRunDir(appCtx, ui.runId)
+                val sourceFile = runDir.listFiles()?.firstOrNull {
+                    it.isFile && it.name.startsWith("source.") &&
+                        it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
+                }
+                val result = HighlightRanker.rankTranscript(
+                    settings = settings.value,
+                    runDir = runDir,
+                    runId = ui.runId,
+                    videoTitle = ui.title.ifBlank { "Video" },
+                    transcript = transcript,
+                    userPrompt = userPrompt,
+                    parsedOptions = mergedOptions,
+                    explicitKind = explicitKind,
+                    context = appCtx,
+                    sourceVideoFile = sourceFile,
+                    onProgress = { msg ->
+                        _rankingStatus.value = msg
+                        com.example.core.media.PipelineForegroundService.update(appCtx, "ClipMint • Ranking", msg, 25)
+                    }
+                )
+                result.onSuccess { ranked ->
+                    val entities = HighlightRanker.toClipEntities(ui.runId, ranked)
+                    entities.forEach { entity ->
+                        app.database.clipDao().upsertClip(entity)
+                    }
+                    val msg = "Ranked ${ranked.size} highlight(s)! Open Your Clips tab."
+                    _rankingStatus.value = msg
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint ranking ready", msg)
+                    onDone(ranked.size)
+                }.onFailure { err ->
+                    val msg = err.message ?: "Ranking failed."
+                    _rankingStatus.value = msg
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint ranking failed", msg)
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                com.example.core.media.PipelineForegroundService.stop(appCtx)
+                throw ce
+            } catch (t: Throwable) {
+                val msg = "Ranking crashed (${t.javaClass.simpleName}): ${t.message ?: "unknown error"}"
+                _rankingStatus.value = msg
+                com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint ranking failed", msg)
+            } finally {
+                _rankingInProgress.value = false
             }
-            _rankingInProgress.value = false
         }
     }
 

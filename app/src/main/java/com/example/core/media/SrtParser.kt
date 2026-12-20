@@ -42,14 +42,26 @@ object SrtParser {
     ): Result<TranscriptChunkResult> = withContext(Dispatchers.IO) {
         try {
             val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                stream.bufferedReader(Charsets.UTF_8).readText()
+                val maxBytes = 5 * 1024 * 1024
+                val buf = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                var read: Int
+                while (stream.read(buf).also { read = it } != -1) {
+                    if (out.size() + read > maxBytes) {
+                        return@withContext Result.failure(
+                            IllegalStateException("Subtitle file is too large (max 5 MB).")
+                        )
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
             } ?: return@withContext Result.failure(
                 IllegalStateException("Could not open the selected subtitle file.")
             )
             parse(raw, languageCode)
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             Result.failure(
-                IllegalStateException("Failed to read subtitle file: ${e.message ?: "unknown error"}")
+                IllegalStateException("Failed to read subtitle file: ${t.message ?: t.javaClass.simpleName}")
             )
         }
     }

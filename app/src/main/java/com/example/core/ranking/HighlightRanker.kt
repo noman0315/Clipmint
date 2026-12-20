@@ -72,6 +72,7 @@ object HighlightRanker {
         sourceVideoFile: File? = null,
         onProgress: (String) -> Unit
     ): Result<List<RankedHighlight>> = withContext(Dispatchers.IO) {
+        try {
         val sceneAnalysis: SceneAnalysisResult? = if (context != null && sourceVideoFile != null && sourceVideoFile.exists()) {
             val audioFile = File(runDir, "audio.flac").takeIf { it.exists() }
             SceneDetector.analyze(
@@ -189,11 +190,13 @@ object HighlightRanker {
             listOf(0.0 to transcript.segments)
         }
 
-        val maxParallel = if (settings.primaryProvider == AiProvider.OLLAMA) 1 else 3
+        val maxParallel = 1
         val semaphore = Semaphore(maxParallel)
-        val perChunkCount = max(2, (targetClipCount.toDouble() / chunks.size).toInt() + 2)
+        val perChunkCount = max(2, (targetClipCount.toDouble() / max(1, chunks.size)).toInt() + 2)
         val durationRule = if (hasExplicitDuration) {
-            "HARD DURATION REQUIREMENT: EVERY clip MUST be strictly between ${targetMinSec!!.toInt()} and ${targetMaxSec!!.toInt()} seconds long (end_time - start_time). Do NOT exceed ${targetMaxSec.toInt()}s or go below ${targetMinSec.toInt()}s."
+            val lo = targetMinSec!!.toInt()
+            val hi = targetMaxSec!!.toInt()
+            "HARD DURATION REQUIREMENT: EVERY clip MUST be strictly between $lo and $hi seconds long (end_time - start_time). Do NOT exceed ${hi}s or go below ${lo}s."
         } else {
             ClipMintPrompts.DEFAULT_DURATION_RULE
         }
@@ -216,11 +219,15 @@ object HighlightRanker {
                 async {
                     semaphore.withPermit {
                         val cpFile = File(rankingDir, String.format("chunk_%03d.json", idx))
-                        if (cpFile.exists() && cpFile.length() > 10L) {
-                            return@withPermit parseHighlightsJson(cpFile.readText())
+                        if (cpFile.exists() && cpFile.length() in 11L..2_000_000L) {
+                            try {
+                                val cached = parseHighlightsJson(cpFile.readText())
+                                if (cached.isNotEmpty()) return@withPermit cached
+                            } catch (_: Throwable) {
+                                // Ignore corrupt checkpoint and re-rank
+                            }
                         }
-                        val formatted = SceneDetector.annotateTranscriptSegments(segs, sceneAnalysis)
-                            .take(24_000)
+                        val formatted = SceneDetector.annotateTranscriptSegments(segs, sceneAnalysis, maxChars = 24_000)
 
                         val res = LlmClient.generateText(
                             settings = settings,
@@ -235,7 +242,7 @@ object HighlightRanker {
                         val cleaned = PromptParser.stripCodeFences(jsonText)
                         val parsed = parseHighlightsJson(cleaned)
                         if (parsed.isNotEmpty()) {
-                            cpFile.writeText(cleaned)
+                            try { cpFile.writeText(cleaned) } catch (_: Throwable) {}
                         } else {
                             lastErrorRef.compareAndSet(
                                 null,
@@ -313,7 +320,9 @@ object HighlightRanker {
                 val sceneEnd = sceneAnalysis?.nearestCut(rawEnd, maxDelta = 0.8)
                     ?.takeIf { it - snappedStart >= 4.0 }
                     ?: rawEnd
-                snappedStart to sceneEnd.coerceIn(min(totalDuration, snappedStart + 4.0), totalDuration)
+                val safeEndLow = min(max(totalDuration, 0.0), snappedStart + 4.0)
+                val safeEndHigh = max(safeEndLow, totalDuration)
+                snappedStart to safeFinite(sceneEnd, safeEndLow).coerceIn(safeEndLow, safeEndHigh)
             }
             val duration = (finalEnd - finalStart).coerceAtLeast(1.0)
 
@@ -420,23 +429,30 @@ object HighlightRanker {
 
         saveHighlightsCheckpoint(File(runDir, "highlights.json"), deduped)
         Result.success(deduped)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(IllegalStateException("Ranking failed (${t.javaClass.simpleName}): ${t.message ?: "unknown error"}"))
+        }
     }
 
     fun toClipEntities(runId: Long, highlights: List<RankedHighlight>): List<ClipEntity> =
         highlights.map { h ->
+            val st = safeFinite(h.startSeconds, 0.0).coerceAtLeast(0.0)
+            val en = safeFinite(h.endSeconds, st + 1.0).coerceAtLeast(st + 0.5)
             ClipEntity(
                 runId = runId,
                 rank = h.rank,
-                title = h.title,
+                title = h.title.ifBlank { "Highlight #${h.rank}" },
                 filePath = "",
-                startSeconds = h.startSeconds,
-                endSeconds = h.endSeconds,
-                finalScore = h.finalScore,
-                hookScore = h.hookScore,
-                momentScore = h.momentScore,
-                lookScore = h.lookScore,
-                energyScore = h.energyScore,
-                paceScore = h.paceScore,
+                startSeconds = st,
+                endSeconds = en,
+                finalScore = h.finalScore.coerceIn(0, 100),
+                hookScore = h.hookScore.coerceIn(0, 100),
+                momentScore = h.momentScore.coerceIn(0, 100),
+                lookScore = h.lookScore.coerceIn(0, 100),
+                energyScore = h.energyScore.coerceIn(0, 100),
+                paceScore = h.paceScore.coerceIn(0, 100),
                 chatScore = h.chatScore,
                 reason = h.reason,
                 layout = "auto"
@@ -497,11 +513,11 @@ object HighlightRanker {
         sceneAnalysis: SceneAnalysisResult? = null,
         transcript: TranscriptChunkResult? = null
     ): Pair<Double, Double> {
-        val safeTotal = max(totalDuration, 1.0)
-        val safeMin = minSeconds.coerceIn(1.0, safeTotal)
-        val safeMax = maxSeconds.coerceIn(safeMin, safeTotal)
-        val clampedStart = start.coerceIn(0.0, max(0.0, safeTotal - safeMin))
-        val curDur = (end - clampedStart).coerceAtLeast(0.0)
+        val safeTotal = max(safeFinite(totalDuration, 1.0), 1.0)
+        val safeMin = safeFinite(minSeconds, 1.0).coerceIn(1.0, safeTotal)
+        val safeMax = safeFinite(maxSeconds, safeMin).coerceIn(safeMin, safeTotal)
+        val clampedStart = safeFinite(start, 0.0).coerceIn(0.0, max(0.0, safeTotal - safeMin))
+        val curDur = (safeFinite(end, clampedStart + safeMin) - clampedStart).coerceAtLeast(0.0)
         if (curDur in safeMin..safeMax) return clampedStart to (clampedStart + curDur)
 
         val windowLow = clampedStart + safeMin
@@ -605,19 +621,41 @@ object HighlightRanker {
         val onScreen: String
     )
 
+    private fun safeFinite(value: Double, fallback: Double): Double =
+        if (value.isFinite()) value else fallback
+
+    private fun safeDouble(obj: JSONObject, key: String, fallback: Double): Double {
+        if (!obj.has(key) || obj.isNull(key)) return fallback
+        val direct = obj.optDouble(key, Double.NaN)
+        if (direct.isFinite()) return direct
+        val rawStr = obj.optString(key, "").trim()
+        if (rawStr.isEmpty()) return fallback
+        PromptParser.parseTimestampToSeconds(rawStr)?.let { if (it.isFinite()) return it }
+        return rawStr.replace(Regex("[^0-9.]"), "").toDoubleOrNull()?.takeIf { it.isFinite() } ?: fallback
+    }
+
+    private fun safeInt(obj: JSONObject, key: String, fallback: Int): Int {
+        if (!obj.has(key) || obj.isNull(key)) return fallback
+        val direct = obj.optDouble(key, Double.NaN)
+        if (direct.isFinite()) return direct.toInt()
+        return obj.optString(key, "").replace(Regex("[^0-9-]"), "").toIntOrNull() ?: fallback
+    }
+
     private fun parseHighlightsJson(cleanedJson: String): List<RawCandidate> = try {
         val root = JSONObject(cleanedJson)
         val arr = root.optJSONArray("highlights") ?: return emptyList()
         buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val startSec = safeDouble(o, "start_time", 0.0).coerceAtLeast(0.0)
+                val endSec = safeDouble(o, "end_time", startSec + 20.0).coerceAtLeast(startSec + 1.0)
                 add(
                     RawCandidate(
-                        title = o.optString("title", "Highlight"),
-                        startSeconds = o.optDouble("start_time", 0.0),
-                        endSeconds = o.optDouble("end_time", 25.0),
-                        score = o.optInt("score", 60),
-                        hookScore = o.optInt("hook_score", 60),
+                        title = o.optString("title", "Highlight").ifBlank { "Highlight" },
+                        startSeconds = startSec,
+                        endSeconds = endSec,
+                        score = safeInt(o, "score", 60).coerceIn(0, 100),
+                        hookScore = safeInt(o, "hook_score", 60).coerceIn(0, 100),
                         firstLine = o.optString("first_line", ""),
                         reason = o.optString("virality_reason", ""),
                         onScreen = o.optString("on_screen", "")
@@ -625,31 +663,35 @@ object HighlightRanker {
                 )
             }
         }
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         emptyList()
     }
 
     private fun saveHighlightsCheckpoint(file: File, highlights: List<RankedHighlight>) {
-        val arr = JSONArray()
-        highlights.forEach { h ->
-            arr.put(
-                JSONObject()
-                    .put("rank", h.rank)
-                    .put("title", h.title)
-                    .put("start_seconds", h.startSeconds)
-                    .put("end_seconds", h.endSeconds)
-                    .put("final_score", h.finalScore)
-                    .put("hook_score", h.hookScore)
-                    .put("moment_score", h.momentScore)
-                    .put("look_score", h.lookScore)
-                    .put("energy_score", h.energyScore)
-                    .put("pace_score", h.paceScore)
-                    .put("grade", h.grade)
-                    .put("reason", h.reason)
-                    .put("first_line", h.firstLine)
-                    .put("on_screen", h.onScreen)
-            )
+        try {
+            val arr = JSONArray()
+            highlights.forEach { h ->
+                arr.put(
+                    JSONObject()
+                        .put("rank", h.rank)
+                        .put("title", h.title)
+                        .put("start_seconds", safeFinite(h.startSeconds, 0.0))
+                        .put("end_seconds", safeFinite(h.endSeconds, 1.0))
+                        .put("final_score", h.finalScore)
+                        .put("hook_score", h.hookScore)
+                        .put("moment_score", h.momentScore)
+                        .put("look_score", h.lookScore)
+                        .put("energy_score", h.energyScore)
+                        .put("pace_score", h.paceScore)
+                        .put("grade", h.grade)
+                        .put("reason", h.reason)
+                        .put("first_line", h.firstLine)
+                        .put("on_screen", h.onScreen)
+                )
+            }
+            file.writeText(JSONObject().put("highlights", arr).toString())
+        } catch (_: Throwable) {
+            // Non-fatal checkpoint write failure
         }
-        file.writeText(JSONObject().put("highlights", arr).toString())
     }
 }
