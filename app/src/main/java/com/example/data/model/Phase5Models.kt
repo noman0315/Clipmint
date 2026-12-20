@@ -83,9 +83,10 @@ data class ClipEditOptions(
     }
 
     companion object {
-        const val PLACEMENT_TOP = 0.22
+        const val PLACEMENT_TOP = 0.16
         const val PLACEMENT_MIDDLE = 0.50
-        const val PLACEMENT_BOTTOM = 0.78
+        const val PLACEMENT_AUTO = 0.72
+        const val PLACEMENT_BOTTOM = 0.84
 
         fun fromJson(raw: String): ClipEditOptions {
             val obj = JSONObject(raw)
@@ -110,7 +111,7 @@ data class ClipEditOptions(
                 spokenWordColor = obj.optString("spokenWordColor", ""),
                 otherWordsColor = obj.optString("otherWordsColor", ""),
                 captionSize = obj.optString("captionSize", "m"),
-                captionPlacement = safeOptDouble("captionPlacement", PLACEMENT_BOTTOM).coerceIn(0.18, 0.88),
+                captionPlacement = safeOptDouble("captionPlacement", PLACEMENT_BOTTOM).coerceIn(0.10, 0.90),
                 aspectRatio = obj.optString("aspectRatio", "9:16"),
                 layoutMode = obj.optString("layoutMode", "auto"),
                 frameCropX = safeOptDouble("frameCropX", 0.5).toFloat().coerceIn(0f, 1f),

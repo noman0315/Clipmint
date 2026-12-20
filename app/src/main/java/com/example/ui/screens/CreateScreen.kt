@@ -1141,8 +1141,8 @@ fun CreateScreen(
                 }
                 Text(
                     text = when (selectedLayoutMode) {
-                        "stacked" -> "Checks for a creator face on the PC screen. If detected, face stays on top and the full computer screen stays on bottom in 9:16; otherwise falls back to center."
-                        "auto" -> "Automatically uses split screen (face top, screen bottom) when a creator/webcam face is detected."
+                        "stacked" -> "Checks for a creator face on the PC screen. If detected, face stays on top and only the remaining game/PC screen (excluding the cam) stays on bottom in 9:16; otherwise falls back to center."
+                        "auto" -> "Automatically uses split screen (face top, remaining screen excluding cam on bottom) when a creator/webcam face is detected."
                         "facetrack" -> "Keeps the detected speaker face centered inside the frame."
                         else -> "Center-crops the video cleanly to the chosen aspect ratio."
                     },
@@ -1155,7 +1155,7 @@ fun CreateScreen(
         val currentPlacementValue = when (captionPlacementLabel) {
             "Top" -> ClipEditOptions.PLACEMENT_TOP
             "Middle" -> ClipEditOptions.PLACEMENT_MIDDLE
-            "Auto" -> 0.72
+            "Auto" -> ClipEditOptions.PLACEMENT_AUTO
             else -> ClipEditOptions.PLACEMENT_BOTTOM
         }
         val currentDefaultLook = ClipEditOptions(

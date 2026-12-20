@@ -456,14 +456,15 @@ fun ClipEditorCard(
                     }
 
                     Text("Placement", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
+                            ClipEditOptions.PLACEMENT_AUTO to "Auto",
                             ClipEditOptions.PLACEMENT_TOP to "Top",
                             ClipEditOptions.PLACEMENT_MIDDLE to "Middle",
                             ClipEditOptions.PLACEMENT_BOTTOM to "Bottom"
                         ).forEach { (pos, lbl) ->
                             FilterChip(
-                                selected = kotlin.math.abs(options.captionPlacement - pos) < 0.10,
+                                selected = kotlin.math.abs(options.captionPlacement - pos) < 0.08,
                                 onClick = { onOptionsChange(options.copy(captionPlacement = pos)) },
                                 label = { Text(lbl) },
                                 modifier = Modifier.testTag("placement_${lbl.lowercase()}")

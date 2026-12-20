@@ -166,7 +166,12 @@ object ClipRenderer {
                 opts.hookLine.isNotBlank() || opts.persistentTitle.isNotBlank() || opts.reactionEmoji.isNotBlank()
             val canBurnAss = selfTest.canUseFfmpegCaptions
             val assFile = if (wantsCaptions) {
-                val placement = if (layoutPlan.layoutMode == "stacked") 0.56 else opts.captionPlacement
+                val isAutoPlacement = kotlin.math.abs(opts.captionPlacement - ClipEditOptions.PLACEMENT_AUTO) < 0.02
+                val placement = when {
+                    isAutoPlacement && layoutPlan.layoutMode == "stacked" -> 0.52
+                    isAutoPlacement -> ClipEditOptions.PLACEMENT_BOTTOM
+                    else -> opts.captionPlacement
+                }
                 val assContent = AssCaptionGenerator.generateAss(
                     words = if (effPreset == "off") emptyList() else request.words,
                     clipStartSeconds = effStart,
@@ -440,11 +445,12 @@ object ClipRenderer {
             filters.add("[$vLabel]split=2[vtop][vbot]")
             // Top panel: creator face/webcam cropped close and clearly visible
             filters.add(
-                "[vtop]crop=iw*${fmt(wb.width.toDouble())}:ih*${fmt(wb.height.toDouble())}:iw*${fmt(wb.left.toDouble())}:ih*${fmt(wb.top.toDouble())}," +
+                "[vtop]crop=trunc(iw*${fmt(wb.width.toDouble())}/2)*2:trunc(ih*${fmt(wb.height.toDouble())}/2)*2:" +
+                    "trunc(iw*${fmt(wb.left.toDouble())}/2)*2:trunc(ih*${fmt(wb.top.toDouble())}/2)*2," +
                     "scale=$outW:$topH:force_original_aspect_ratio=increase,crop=$outW:$topH[cam]"
             )
-            // Bottom panel: full PC/computer screen preserved with no side cut-off
-            filters.add("[vbot]scale=$outW:$botH:force_original_aspect_ratio=decrease,pad=$outW:$botH:(ow-iw)/2:(oh-ih)/2:black[game]")
+            // Bottom panel: only the remaining PC/gameplay screen excluding the webcam box
+            filters.add("[vbot]${buildGameCropFilter(wb, outW, botH)}")
             filters.add("[cam][game]vstack=inputs=2[vlay]")
         } else {
             val cx = layoutPlan.cropCenterXFraction.coerceIn(0f, 1f)
@@ -600,9 +606,10 @@ object ClipRenderer {
             val subSuffix = if (assEscape != null) ",subtitles='$assEscape'" else ""
             val filterComplex =
                 "[0:v]split=2[vtop][vbot];" +
-                    "[vtop]crop=iw*${fmt(wb.width.toDouble())}:ih*${fmt(wb.height.toDouble())}:iw*${fmt(wb.left.toDouble())}:ih*${fmt(wb.top.toDouble())}," +
+                    "[vtop]crop=trunc(iw*${fmt(wb.width.toDouble())}/2)*2:trunc(ih*${fmt(wb.height.toDouble())}/2)*2:" +
+                    "trunc(iw*${fmt(wb.left.toDouble())}/2)*2:trunc(ih*${fmt(wb.top.toDouble())}/2)*2," +
                     "scale=$outW:$topH:force_original_aspect_ratio=increase,crop=$outW:$topH[cam];" +
-                    "[vbot]scale=$outW:$botH:force_original_aspect_ratio=decrease,pad=$outW:$botH:(ow-iw)/2:(oh-ih)/2:black[game];" +
+                    "[vbot]${buildGameCropFilter(wb, outW, botH)};" +
                     "[cam][game]vstack=inputs=2$subSuffix[vout]"
 
             return buildList {
@@ -640,6 +647,44 @@ object ClipRenderer {
             addAll(listOf("-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"))
             add(outFile.absolutePath)
         }
+    }
+
+    /**
+     * Picks the largest clean screen rectangle that excludes the creator's webcam box,
+     * so the bottom panel in split screen never duplicates the webcam overlay.
+     */
+    internal fun computeScreenRectExcludingWebcam(wb: NormRect, pad: Float = 0.015f): NormRect {
+        val camLeft = wb.left.coerceIn(0f, 1f)
+        val camTop = wb.top.coerceIn(0f, 1f)
+        val camRight = (wb.left + wb.width).coerceIn(camLeft, 1f)
+        val camBottom = (wb.top + wb.height).coerceIn(camTop, 1f)
+
+        val candidates = listOf(
+            // Left of webcam (full height)
+            NormRect(0f, 0f, (camLeft - pad).coerceAtLeast(0f), 1f),
+            // Right of webcam (full height)
+            NormRect((camRight + pad).coerceAtMost(1f), 0f, (1f - camRight - pad).coerceAtLeast(0f), 1f),
+            // Above webcam (full width)
+            NormRect(0f, 0f, 1f, (camTop - pad).coerceAtLeast(0f)),
+            // Below webcam (full width)
+            NormRect(0f, (camBottom + pad).coerceAtMost(1f), 1f, (1f - camBottom - pad).coerceAtLeast(0f))
+        ).filter { it.width >= 0.30f && it.height >= 0.30f }
+
+        val best = candidates.maxByOrNull { it.width * it.height }
+        return if (best != null && (best.width * best.height) >= 0.38f) {
+            best
+        } else {
+            NormRect(0f, 0f, 1f, 1f)
+        }
+    }
+
+    private fun buildGameCropFilter(wb: NormRect, outW: Int, botH: Int): String {
+        val gr = computeScreenRectExcludingWebcam(wb)
+        val cropPrefix = if (gr.width < 0.99f || gr.height < 0.99f) {
+            "crop=trunc(iw*${fmt(gr.width.toDouble())}/2)*2:trunc(ih*${fmt(gr.height.toDouble())}/2)*2:" +
+                "trunc(iw*${fmt(gr.left.toDouble())}/2)*2:trunc(ih*${fmt(gr.top.toDouble())}/2)*2,"
+        } else ""
+        return "${cropPrefix}scale=$outW:$botH:force_original_aspect_ratio=decrease,pad=$outW:$botH:(ow-iw)/2:(oh-ih)/2:black[game]"
     }
 
     private fun escapeFilterPath(path: String): String =

@@ -56,10 +56,10 @@ object AssCaptionGenerator {
     )
 
     val SIZE_MULTIPLIERS: Map<String, Double> = mapOf(
-        "s" to 0.8,
-        "m" to 1.0,
-        "l" to 1.2,
-        "xl" to 1.4
+        "s" to 0.56,
+        "m" to 0.85,
+        "l" to 1.20,
+        "xl" to 1.56
     )
 
     fun rgbToAssColor(rrggbb: String, alphaHex: String = "00"): String {
@@ -79,7 +79,7 @@ object AssCaptionGenerator {
         val totalMin = totalSec / 60
         val m = totalMin % 60
         val h = totalMin / 60
-        return String.format("%d:%02d:%02d.%02d", h, m, s, cs)
+        return String.format(java.util.Locale.US, "%d:%02d:%02d.%02d", h, m, s, cs)
     }
 
     fun generateAss(
@@ -102,11 +102,13 @@ object AssCaptionGenerator {
         keptSegments: List<TimeWindow>? = null
     ): String {
         val preset = PRESETS[presetId.lowercase()] ?: PRESETS.getValue("bold")
-        val sizeMult = SIZE_MULTIPLIERS[sizeId.lowercase()] ?: 1.0
+        val sizeKey = sizeId.lowercase()
+        val sizeMult = SIZE_MULTIPLIERS[sizeKey] ?: 0.85
         val shortSide = minOf(width, height).toDouble()
         val fontSize = (shortSide * preset.sizeFraction * sizeMult).roundToInt().coerceAtLeast(24)
-        val outline = (shortSide * preset.outlineFraction).coerceAtLeast(1.0)
-        val shadow = (shortSide * preset.shadowFraction).coerceAtLeast(0.0)
+        val strokeMult = sizeMult.coerceIn(0.55, 1.45)
+        val outline = (shortSide * preset.outlineFraction * strokeMult).coerceAtLeast(1.0)
+        val shadow = (shortSide * preset.shadowFraction * strokeMult).coerceAtLeast(0.0)
 
         val primaryColor = rgbToAssColor(primaryColorOverride ?: preset.primaryHex)
         val activeColor = rgbToAssColor(activeColorOverride ?: preset.activeHex)
@@ -115,14 +117,22 @@ object AssCaptionGenerator {
         val borderStyle = if (preset.opaqueBox) 3 else 1
         val fontName = fontNameOverride?.takeIf { it.isNotBlank() } ?: preset.fontName
 
-        val clampedPlacement = placementFraction.coerceIn(0.18, 0.88)
-        val marginV = ((1.0 - clampedPlacement) * height).roundToInt().coerceAtLeast(40)
+        val clampedPlacement = placementFraction.takeIf { it.isFinite() }?.coerceIn(0.10, 0.90) ?: 0.84
+        val posX = width / 2
+        val safeMarginY = (fontSize * 0.95).roundToInt().coerceAtLeast(54)
+        val rawPosY = (clampedPlacement * height).roundToInt()
+        val posY = rawPosY.coerceIn(safeMarginY, (height - safeMarginY).coerceAtLeast(safeMarginY))
+        val posTag = "{\\an5\\pos($posX,$posY)}"
+
         val titleSize = (shortSide * 0.052).roundToInt().coerceAtLeast(22)
         val reactionSize = (shortSide * 0.11).roundToInt().coerceAtLeast(44)
 
         val effectiveDuration = if (!keptSegments.isNullOrEmpty()) {
             keptSegments.sumOf { (it.endSec - it.startSec).coerceAtLeast(0.0) }.coerceAtLeast(0.5)
         } else clipDurationSeconds
+
+        val outlineStr = String.format(java.util.Locale.US, "%.1f", outline)
+        val shadowStr = String.format(java.util.Locale.US, "%.1f", shadow)
 
         val sb = StringBuilder()
         sb.appendLine("[Script Info]")
@@ -134,8 +144,8 @@ object AssCaptionGenerator {
         sb.appendLine()
         sb.appendLine("[V4+ Styles]")
         sb.appendLine("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding")
-        sb.appendLine("Style: Default,$fontName,$fontSize,$primaryColor,$activeColor,$edgeColor,$backColor,-1,0,0,0,100,100,${preset.spacing},0,$borderStyle,${String.format("%.1f", outline)},${String.format("%.1f", shadow)},2,40,40,$marginV,1")
-        sb.appendLine("Style: Title,$fontName,$titleSize,&H00FFFFFF,&H00FFE14D,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,6,0,8,50,50,${(height * 0.08).roundToInt()},1")
+        sb.appendLine("Style: Default,$fontName,$fontSize,$primaryColor,$activeColor,$edgeColor,$backColor,-1,0,0,0,100,100,${preset.spacing},0,$borderStyle,$outlineStr,$shadowStr,5,40,40,0,1")
+        sb.appendLine("Style: Title,$fontName,$titleSize,&H00FFFFFF,&H00FFE14D,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,6,0,8,50,50,${(height * 0.06).roundToInt()},1")
         sb.appendLine("Style: Reaction,$fontName,$reactionSize,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,2,7,48,48,${(height * 0.06).roundToInt()},1")
         sb.appendLine()
         sb.appendLine("[Events]")
@@ -202,7 +212,19 @@ object AssCaptionGenerator {
             )
         }
 
-        val groups = groupWords(relativeWords, preset.wordsPerLine, preset.maxChars)
+        val effWordsPerLine = when (sizeKey) {
+            "xl" -> minOf(preset.wordsPerLine, 2)
+            "l" -> minOf(preset.wordsPerLine, 3)
+            "s" -> maxOf(preset.wordsPerLine, 4)
+            else -> preset.wordsPerLine
+        }
+        val effMaxChars = when (sizeKey) {
+            "xl" -> minOf(preset.maxChars, 11)
+            "l" -> minOf(preset.maxChars, 15)
+            "s" -> maxOf(preset.maxChars, 26)
+            else -> preset.maxChars
+        }
+        val groups = groupWords(relativeWords, effWordsPerLine, effMaxChars)
         for (group in groups) {
             for (activeIdx in group.indices) {
                 val activeWord = group[activeIdx]
@@ -210,12 +232,13 @@ object AssCaptionGenerator {
                 val endT = maxOf(activeWord.start + 0.08, nextStart).coerceAtMost(effectiveDuration)
 
                 val lineText = buildString {
+                    append(posTag)
                     group.forEachIndexed { idx, w ->
                         if (idx > 0) append(" ")
                         val escaped = escapeAss(w.word)
                         if (idx == activeIdx) {
                             if (preset.popEffect) {
-                                append("{\\fscx112\\fscy112\\c$activeColor&}$escaped{\\fscx100\\fscy100\\c$primaryColor&}")
+                                append("{\\fscx114\\fscy114\\c$activeColor&}$escaped{\\fscx100\\fscy100\\c$primaryColor&}")
                             } else {
                                 append("{\\c$activeColor&}$escaped{\\c$primaryColor&}")
                             }
