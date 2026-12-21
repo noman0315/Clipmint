@@ -374,7 +374,8 @@ object Phase2PipelineRunner {
                             modelId = settings.modelFor(AiProvider.GEMINI),
                             audioFile = chunk.file,
                             languageCode = language.code,
-                            offsetSeconds = chunk.startSeconds
+                            offsetSeconds = chunk.startSeconds,
+                            onStatus = { statusMsg -> postChunkStatus(statusMsg) }
                         )
                         if (res.isSuccess) return res
                         lastErr = res.exceptionOrNull()

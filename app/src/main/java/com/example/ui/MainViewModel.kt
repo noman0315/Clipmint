@@ -18,6 +18,7 @@ import com.example.core.ranking.ClipMintPrompts
 import com.example.core.ranking.HighlightRanker
 import com.example.core.ranking.ParsedPromptOptions
 import com.example.core.ranking.PromptParser
+import com.example.core.render.BatchZipExporter
 import com.example.core.render.ClipRenderer
 import com.example.core.render.RenderRequest
 import com.example.data.local.ClipEntity
@@ -418,6 +419,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Done! $renderedCount/${savedEntities.size} Short(s) ready in Your Clips."
                 }
                 _rankingStatus.value = summary
+                _renderMessage.value = summary
                 com.example.core.media.PipelineForegroundService.finish(
                     appCtx,
                     "ClipMint ready",
@@ -770,6 +772,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _renderMessage = MutableStateFlow<String?>(null)
     val renderMessage: StateFlow<String?> = _renderMessage.asStateFlow()
 
+    private val _batchZipInProgress = MutableStateFlow(false)
+    val batchZipInProgress: StateFlow<Boolean> = _batchZipInProgress.asStateFlow()
+
+    private val _batchZipMessage = MutableStateFlow<String?>(null)
+    val batchZipMessage: StateFlow<String?> = _batchZipMessage.asStateFlow()
+
+    private val _lastBatchZipFile = MutableStateFlow<File?>(null)
+    val lastBatchZipFile: StateFlow<File?> = _lastBatchZipFile.asStateFlow()
+
     private val _activePlayerClipId = MutableStateFlow<Long?>(null)
     val activePlayerClipId: StateFlow<Long?> = _activePlayerClipId.asStateFlow()
 
@@ -1022,6 +1033,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onResult("Saved to Movies/ClipMint!")
             }.onFailure {
                 onResult(it.message ?: "Save failed.")
+            }
+        }
+    }
+
+    fun downloadAllClipsAsZip(clipsToExport: List<ClipEntity>, onResult: (String) -> Unit = {}) {
+        if (_batchZipInProgress.value) return
+        viewModelScope.launch {
+            _batchZipInProgress.value = true
+            _batchZipMessage.value = "Preparing batch ZIP..."
+            _lastBatchZipFile.value = null
+            try {
+                val res = BatchZipExporter.exportClipsToZip(
+                    context = getApplication(),
+                    clips = clipsToExport
+                ) { done, total, msg ->
+                    _batchZipMessage.value = msg
+                }
+                res.onSuccess { info ->
+                    val sizeText = BatchZipExporter.formatSizeMb(info.totalBytes)
+                    val summary = "Saved ${info.clipCount} clip(s) + matching .txt titles/hashtags ($sizeText) → ${info.savedDisplayPath}"
+                    _batchZipMessage.value = summary
+                    _lastBatchZipFile.value = info.shareableZipFile
+                    onResult("Batch ZIP saved to ${info.savedDisplayPath}")
+                }.onFailure { err ->
+                    val msg = err.message ?: "Batch ZIP export failed."
+                    _batchZipMessage.value = msg
+                    onResult(msg)
+                }
+            } catch (t: Throwable) {
+                val msg = t.message ?: "Batch ZIP error (${t.javaClass.simpleName})"
+                _batchZipMessage.value = msg
+                onResult(msg)
+            } finally {
+                _batchZipInProgress.value = false
             }
         }
     }

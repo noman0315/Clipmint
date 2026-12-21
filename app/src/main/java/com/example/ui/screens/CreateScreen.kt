@@ -120,6 +120,8 @@ fun CreateScreen(
     parsedPromptReply: String,
     rankingInProgress: Boolean,
     rankingStatus: String?,
+    isRendering: Boolean = false,
+    renderMessage: String? = null,
     sampleDownloading: Boolean,
     onDownloadTestVideo: ((Uri) -> Unit, (String) -> Unit) -> Unit,
     onParsePrompt: (String) -> Unit,
@@ -141,6 +143,7 @@ fun CreateScreen(
 ) {
     var urlInput by remember { mutableStateOf("") }
     var selectedLocalUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedLocalName by remember { mutableStateOf<String?>(null) }
     var quality by remember { mutableStateOf(VideoQuality.P1080) }
     var language by remember { mutableStateOf(SpokenLanguage.EN) }
     var langMenuExpanded by remember { mutableStateOf(false) }
@@ -169,7 +172,15 @@ fun CreateScreen(
         if (!sharedUrl.isNullOrBlank()) {
             urlInput = sharedUrl
             selectedLocalUri = null
+            selectedLocalName = null
             onConsumeSharedUrl()
+        }
+    }
+
+    LaunchedEffect(selectedLocalUri) {
+        selectedLocalName = selectedLocalUri?.let { uri ->
+            com.example.core.media.SrtParser.getDisplayName(localCtx, uri)
+                .ifBlank { uri.lastPathSegment ?: uri.toString() }
         }
     }
 
@@ -178,6 +189,8 @@ fun CreateScreen(
     ) { uri ->
         if (uri != null) {
             selectedLocalUri = uri
+            selectedLocalName = com.example.core.media.SrtParser.getDisplayName(localCtx, uri)
+                .ifBlank { uri.lastPathSegment ?: uri.toString() }
             urlInput = ""
             onClearChannelVideos()
         }
@@ -201,7 +214,7 @@ fun CreateScreen(
     }
 
     val isChannelInput = remember(urlInput) { SourceDownloader.isChannelUrl(urlInput) }
-    val canStart = (selectedLocalUri != null || (SourceDownloader.looksLikeUrl(urlInput) && !isChannelInput)) && !pipeline.isActive
+    val canStart = (selectedLocalUri != null || (SourceDownloader.looksLikeUrl(urlInput) && !isChannelInput)) && !pipeline.isActive && !isRendering
 
     if (showMeteredDialog) {
         AlertDialog(
@@ -552,7 +565,10 @@ fun CreateScreen(
                     value = urlInput,
                     onValueChange = {
                         urlInput = it
-                        if (it.isNotBlank()) selectedLocalUri = null
+                        if (it.isNotBlank()) {
+                            selectedLocalUri = null
+                            selectedLocalName = null
+                        }
                     },
                     label = { Text("YouTube video or channel link") },
                     placeholder = { Text("https://youtube.com/watch?v=... or /@channel") },
@@ -648,13 +664,41 @@ fun CreateScreen(
                 }
 
                 selectedLocalUri?.let { uri ->
-                    Text(
-                        text = "Selected file: ${uri.lastPathSegment ?: uri.toString()}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val displayName = selectedLocalName
+                        ?.takeIf { it.isNotBlank() }
+                        ?: uri.lastPathSegment
+                        ?: uri.toString()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(16.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Selected video:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = displayName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
                 TextButton(
                     onClick = onOpenYouTubeSignIn,
@@ -785,22 +829,35 @@ fun CreateScreen(
                 }
                 if (selectedSrtName != null) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(StatusOk.copy(alpha = 0.12f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
                             Icons.Filled.CheckCircle,
                             contentDescription = null,
                             tint = StatusOk,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(16.dp)
                         )
-                        Text(
-                            text = "Using $selectedSrtName — Whisper will be skipped!",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StatusOk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Selected .SRT / .VTT (Whisper skipped):",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusOk,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = selectedSrtName!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 } else {
                     Row(
@@ -1209,14 +1266,14 @@ fun CreateScreen(
                     )
                 }
             },
-            enabled = canStart && !rankingInProgress,
+            enabled = canStart && !rankingInProgress && !isRendering,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
                 .testTag("create_generate_shorts_button"),
             shape = RoundedCornerShape(14.dp)
         ) {
-            if (pipeline.isActive || rankingInProgress) {
+            if (pipeline.isActive || rankingInProgress || isRendering) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
@@ -1233,23 +1290,121 @@ fun CreateScreen(
                 if (pCount != null) "$pCount from prompt" else "Custom"
             }
             Text(
-                text = if (pipeline.isActive || rankingInProgress) "Generating Shorts..."
-                else "Generate Shorts ($countLabel • $selectedAspectRatio)",
+                text = when {
+                    isRendering -> "Rendering Shorts..."
+                    pipeline.isActive || rankingInProgress -> "Generating Shorts..."
+                    else -> "Generate Shorts ($countLabel • $selectedAspectRatio)"
+                },
                 style = MaterialTheme.typography.titleSmall
             )
         }
 
-        rankingStatus?.let { status ->
-            Text(
-                text = status,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
+        // Inline Render Section inside Create tab (keeps auto-rendering visible here while Clips tab only plays/downloads)
+        if (isRendering || renderMessage != null || rankingStatus != null) {
+            val isErrorStatus = (rankingStatus ?: renderMessage ?: "").let {
+                it.contains("fail", ignoreCase = true) || it.contains("crash", ignoreCase = true) || it.contains("error", ignoreCase = true)
+            }
+            val isDoneStatus = !isRendering && !rankingInProgress && !pipeline.isActive &&
+                (rankingStatus?.startsWith("Done", ignoreCase = true) == true ||
+                    renderMessage?.startsWith("Done", ignoreCase = true) == true)
+            Card(
                 modifier = Modifier
-                    .clickable {
-                        if (status.contains("Your Clips")) onOpenClipsTab()
+                    .fillMaxWidth()
+                    .testTag("create_render_status_card"),
+                colors = CardDefaults.cardColors(
+                    containerColor = when {
+                        isDoneStatus -> StatusOk.copy(alpha = 0.12f)
+                        isErrorStatus && !isRendering -> StatusErr.copy(alpha = 0.10f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant
                     }
-                    .padding(horizontal = 4.dp)
-            )
+                ),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        when {
+                            isRendering || rankingInProgress -> CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            isDoneStatus -> Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = StatusOk)
+                            isErrorStatus -> Icon(Icons.Filled.Error, contentDescription = null, tint = StatusErr)
+                            else -> Icon(Icons.Filled.Subtitles, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                        Text(
+                            text = when {
+                                isRendering -> "Auto-render in progress"
+                                rankingInProgress -> "Ranking highlights..."
+                                isDoneStatus -> "Render complete"
+                                isErrorStatus -> "Render issue"
+                                else -> "Pipeline status"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (isRendering) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                    }
+                    rankingStatus?.let { status ->
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    renderMessage?.takeIf { it.isNotBlank() && it != rankingStatus }?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isRendering) {
+                            OutlinedButton(
+                                onClick = onStopRun,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("create_render_stop_button"),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusErr)
+                            ) {
+                                Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Stop render")
+                            }
+                        }
+                        if (isDoneStatus || (rankingStatus?.contains("Your Clips", ignoreCase = true) == true)) {
+                            Button(
+                                onClick = onOpenClipsTab,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("create_open_clips_button")
+                            ) {
+                                Text("Open Your Clips")
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Secondary step-by-step button

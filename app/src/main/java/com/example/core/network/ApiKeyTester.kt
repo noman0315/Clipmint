@@ -24,7 +24,7 @@ object ApiKeyTester {
         apiKey: String,
         ollamaBaseUrl: String
     ): KeyTestResult = withContext(Dispatchers.IO) {
-        val trimmedKey = apiKey.trim()
+        val trimmedKey = LlmClient.sanitizeToken(apiKey)
         if (provider.requiresKey && trimmedKey.isEmpty()) {
             return@withContext KeyTestResult.Invalid("Enter an API key first.")
         }
@@ -32,7 +32,8 @@ object ApiKeyTester {
         try {
             val request = when (provider) {
                 AiProvider.GEMINI -> Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models?key=$trimmedKey")
+                    .url("https://generativelanguage.googleapis.com/v1beta/models")
+                    .header("x-goog-api-key", trimmedKey)
                     .get()
                     .build()
 
@@ -76,10 +77,13 @@ object ApiKeyTester {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    val detail = LlmClient.extractApiErrorMessage(body)
                     val hint = when (response.code) {
+                        400 -> "Bad request (HTTP 400)${if (detail.isNotBlank()) ": $detail" else " — check your key format."}"
                         401, 403 -> "Authentication rejected (HTTP ${response.code}). Check your key."
                         429 -> "Rate limit or quota reached (HTTP 429)."
-                        else -> "Server returned HTTP ${response.code}."
+                        503 -> "Server overloaded (HTTP 503). Retry in a moment."
+                        else -> "Server returned HTTP ${response.code}${if (detail.isNotBlank()) ": $detail" else "."}"
                     }
                     return@withContext KeyTestResult.Invalid(hint)
                 }

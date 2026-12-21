@@ -156,27 +156,18 @@ object HighlightRanker {
             return@withContext Result.failure(IllegalStateException("Transcript is empty."))
         }
 
-        // 1. Detect content type & density unless user chose a kind
+        // 1. Detect content type locally from title + transcript (saves 1 full LLM API call per run to avoid 429/503)
         var contentType = explicitKind ?: parsedOptions.contentKind ?: "other"
-        var density = "medium"
-        if (contentType == "other" || contentType == "auto") {
-            onProgress("Detecting video type & pacing...")
-            val sampleText = buildSample(transcript)
-            val detectRes = LlmClient.generateText(
-                settings = settings,
-                systemPrompt = ClipMintPrompts.CONTENT_TYPE_PROMPT,
-                userPrompt = "Title: $videoTitle\n\nSamples:\n$sampleText",
-                temperature = 0.1
-            )
-            detectRes.onSuccess { resp ->
-                try {
-                    val obj = JSONObject(PromptParser.stripCodeFences(resp.text))
-                    contentType = obj.optString("content_type", "other").ifBlank { "other" }
-                    density = obj.optString("density", "medium").ifBlank { "medium" }
-                } catch (_: Exception) {
-                    // Keep defaults
-                }
+        val density = if (transcript.words.size > 0 && totalDuration > 0.0) {
+            val wps = transcript.words.size / totalDuration
+            when {
+                wps >= 2.8 -> "high"
+                wps >= 1.7 -> "medium"
+                else -> "low"
             }
+        } else "medium"
+        if (contentType == "other" || contentType == "auto") {
+            contentType = detectContentTypeLocally(videoTitle, buildSample(transcript))
         }
 
         // 2. Chunk transcript if > 30 minutes
@@ -227,13 +218,14 @@ object HighlightRanker {
                                 // Ignore corrupt checkpoint and re-rank
                             }
                         }
-                        val formatted = SceneDetector.annotateTranscriptSegments(segs, sceneAnalysis, maxChars = 24_000)
+                        val formatted = SceneDetector.annotateTranscriptSegments(segs, sceneAnalysis, maxChars = 18_000)
 
                         val res = LlmClient.generateText(
                             settings = settings,
                             systemPrompt = systemPrompt,
                             userPrompt = "Video title: $videoTitle\n\nTranscript:\n$formatted",
-                            temperature = 0.35
+                            temperature = 0.35,
+                            onStatus = onProgress
                         )
                         val jsonText = res.getOrElse { err ->
                             lastErrorRef.compareAndSet(null, err.message ?: "LLM request failed")
@@ -579,6 +571,18 @@ object HighlightRanker {
             gap >= 0.8 -> 85
             gap >= 0.4 -> 70
             else -> 50
+        }
+    }
+
+    private fun detectContentTypeLocally(title: String, sample: String): String {
+        val text = "$title $sample".lowercase()
+        return when {
+            listOf("podcast", "episode", "ep.", "interview", "guest", "host").any { text.contains(it) } -> "podcast"
+            listOf("stream", "twitch", "chat", "gameplay", "gaming", "clutch", "valorant", "fortnite", "gta", "minecraft", "pubg", "bgmi", "cod").any { text.contains(it) } -> "stream"
+            listOf("tutorial", "how to", "guide", "step by step", "learn", "tips", "hack").any { text.contains(it) } -> "tutorial"
+            listOf("match", "goal", "highlights", "cricket", "football", "nba", "ufc", "sports").any { text.contains(it) } -> "sports"
+            listOf("vlog", "day in", "travel", "trip", "morning routine").any { text.contains(it) } -> "vlog"
+            else -> "other"
         }
     }
 

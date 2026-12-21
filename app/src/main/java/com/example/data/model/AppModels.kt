@@ -12,7 +12,7 @@ enum class AiProvider(
         id = "gemini",
         displayName = "Google Gemini",
         tierLabel = "Free tier",
-        defaultModel = "gemini-3.5-flash",
+        defaultModel = "gemini-2.5-flash",
         keyUrl = "https://aistudio.google.com/app/apikey",
         requiresKey = true
     ),
@@ -20,7 +20,7 @@ enum class AiProvider(
         id = "groq",
         displayName = "Groq",
         tierLabel = "Free tier",
-        defaultModel = "openai/gpt-oss-120b",
+        defaultModel = "llama-3.3-70b-versatile",
         keyUrl = "https://console.groq.com/keys",
         requiresKey = true
     ),
@@ -185,24 +185,39 @@ data class AppSettings(
         return !apiKeys[provider].isNullOrBlank()
     }
 
-    fun effectiveGroqKey(): String = apiKeys[AiProvider.GROQ].orEmpty()
+    fun effectiveGroqKey(): String = allGroqKeys().firstOrNull().orEmpty()
 
-    fun allGroqKeys(): List<String> = buildList {
-        apiKeys[AiProvider.GROQ]?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-        spareGroqKeys.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach {
-            if (it !in this) add(it)
+    fun allGroqKeys(): List<String> = parseKeyPool(
+        primary = apiKeys[AiProvider.GROQ],
+        spareRaw = spareGroqKeys,
+        wrongPrefixes = listOf("AIza", "AQ.", "sk-or-", "sk-ant-")
+    )
+
+    fun allGeminiKeys(): List<String> = parseKeyPool(
+        primary = apiKeys[AiProvider.GEMINI],
+        spareRaw = spareGeminiKeys,
+        wrongPrefixes = listOf("gsk_", "sk-or-", "sk-ant-", "sk-proj-")
+    )
+
+    private fun parseKeyPool(
+        primary: String?,
+        spareRaw: String,
+        wrongPrefixes: List<String>
+    ): List<String> = buildList {
+        val candidates = buildList {
+            if (!primary.isNullOrBlank()) add(primary)
+            addAll(spareRaw.split(Regex("[\\r\\n,;]+")))
         }
-    }
-
-    fun allGeminiKeys(): List<String> = buildList {
-        apiKeys[AiProvider.GEMINI]?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-        spareGeminiKeys.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach {
-            if (it !in this) add(it)
+        for (raw in candidates) {
+            val clean = raw.trim().trim('"', '\'').replace(Regex("[\\r\\n\\s]+"), "")
+            if (clean.length < 10) continue
+            if (wrongPrefixes.any { clean.startsWith(it) }) continue
+            if (clean !in this) add(clean)
         }
     }
 
     fun modelFor(provider: AiProvider): String =
-        modelIds[provider]?.takeIf { it.isNotBlank() } ?: provider.defaultModel
+        modelIds[provider]?.trim()?.takeIf { it.isNotBlank() } ?: provider.defaultModel
 }
 
 sealed interface KeyTestResult {

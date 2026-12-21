@@ -67,7 +67,7 @@ object WhisperTranscriber {
      */
     suspend fun verifyGroqWhisperAccess(apiKey: String): WhisperTestResult =
         withContext(Dispatchers.IO) {
-            val trimmed = apiKey.trim()
+            val trimmed = apiKey.trim().trim('"', '\'').replace(Regex("[\\r\\n\\s]+"), "")
             if (trimmed.isEmpty()) {
                 return@withContext WhisperTestResult.Error(
                     "Groq API key is missing. Add your gsk_... key in Settings to use Whisper."
@@ -137,7 +137,7 @@ object WhisperTranscriber {
         maxRetries: Int = 2,
         onStatus: ((String) -> Unit)? = null
     ): Result<TranscriptChunkResult> = withContext(Dispatchers.IO) {
-        val trimmed = apiKey.trim()
+        val trimmed = apiKey.trim().trim('"', '\'').replace(Regex("[\\r\\n\\s]+"), "")
         if (trimmed.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Groq API key is required for Whisper."))
         }
@@ -214,9 +214,11 @@ object WhisperTranscriber {
                         ""
                     }
                     val friendly = when (response.code) {
+                        400 -> "Groq Whisper bad request (HTTP 400)${if (errDetail.isNotBlank()) ": $errDetail" else " — check audio format/language."}"
                         401, 403 -> "Whisper auth failed (HTTP ${response.code}). Check your Groq key."
                         413 -> "Audio chunk exceeded upload size limit (HTTP 413)."
                         429 -> "Groq Whisper rate limit exceeded (HTTP 429). Wait a moment or switch to Gemini Audio."
+                        500, 502, 503, 504 -> "Groq Whisper server overloaded (HTTP ${response.code}). Retrying or falling back."
                         else -> "Whisper error HTTP ${response.code}${if (errDetail.isNotBlank()) ": $errDetail" else ""}"
                     }
                     return@withContext Result.failure(IllegalStateException(friendly))

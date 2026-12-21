@@ -128,6 +128,9 @@ class MainActivity : ComponentActivity() {
             val sampleDownloading by viewModel.sampleDownloading.collectAsStateWithLifecycle()
             val renderingClipId by viewModel.renderingClipId.collectAsStateWithLifecycle()
             val renderMessage by viewModel.renderMessage.collectAsStateWithLifecycle()
+            val batchZipInProgress by viewModel.batchZipInProgress.collectAsStateWithLifecycle()
+            val batchZipMessage by viewModel.batchZipMessage.collectAsStateWithLifecycle()
+            val lastBatchZipFile by viewModel.lastBatchZipFile.collectAsStateWithLifecycle()
             val activePlayerClipId by viewModel.activePlayerClipId.collectAsStateWithLifecycle()
             val activeClipEdits by viewModel.activeClipEdits.collectAsStateWithLifecycle()
             val activeClipWords by viewModel.activeClipWords.collectAsStateWithLifecycle()
@@ -235,6 +238,8 @@ class MainActivity : ComponentActivity() {
                                         parsedPromptReply = parsedPrompt.reply,
                                         rankingInProgress = rankingInProgress,
                                         rankingStatus = rankingStatus,
+                                        isRendering = renderingClipId != null,
+                                        renderMessage = renderMessage,
                                         sampleDownloading = sampleDownloading,
                                         onDownloadTestVideo = viewModel::downloadTestVideo,
                                         onParsePrompt = { text -> viewModel.parsePrompt(text) },
@@ -266,13 +271,7 @@ class MainActivity : ComponentActivity() {
                                                 defaultEditOptions = defaultLook,
                                                 customSrtUri = srtUri
                                             ) {
-                                                navController.navigate(Routes.CLIPS) {
-                                                    popUpTo(navController.graph.findStartDestination().id) {
-                                                        saveState = true
-                                                    }
-                                                    launchSingleTop = true
-                                                    restoreState = true
-                                                }
+                                                // Stay on Create tab so live auto-render progress & summary remain visible here.
                                             }
                                         }
                                     )
@@ -293,7 +292,19 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onSaveToGallery = viewModel::saveClipToGallery,
                                         onDeleteClip = viewModel::deleteClip,
-                                        onRenderAllPending = viewModel::renderPendingClips
+                                        onRenderAllPending = viewModel::renderPendingClips,
+                                        batchZipInProgress = batchZipInProgress,
+                                        batchZipMessage = batchZipMessage,
+                                        lastBatchZipFile = lastBatchZipFile,
+                                        onDownloadAllZip = { renderedClips ->
+                                            viewModel.downloadAllClipsAsZip(renderedClips) { msg ->
+                                                android.widget.Toast.makeText(
+                                                    this@MainActivity,
+                                                    msg,
+                                                    android.widget.Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
                                     )
                                 }
                                 composable(Routes.PLAYER) {

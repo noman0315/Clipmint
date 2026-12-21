@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -32,11 +33,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.ranking.HighlightRanker
 import com.example.core.ranking.PromptParser
+import com.example.core.render.BatchZipExporter
 import com.example.core.render.ClipRenderer
 import com.example.data.local.ClipEntity
 import com.example.ui.theme.StatusErr
@@ -82,7 +86,11 @@ fun ClipsScreen(
     onBoostClip: (ClipEntity) -> Unit,
     onSaveToGallery: (ClipEntity, (String) -> Unit) -> Unit,
     onDeleteClip: (ClipEntity) -> Unit,
-    onRenderAllPending: () -> Unit = {}
+    onRenderAllPending: () -> Unit = {},
+    batchZipInProgress: Boolean = false,
+    batchZipMessage: String? = null,
+    lastBatchZipFile: File? = null,
+    onDownloadAllZip: (List<ClipEntity>) -> Unit = {}
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
@@ -187,6 +195,10 @@ fun ClipsScreen(
                 val pendingCount = remember(clips) {
                     clips.count { it.filePath.isBlank() || !File(it.filePath).exists() }
                 }
+                val renderedClips = remember(clips) {
+                    clips.filter { it.filePath.isNotBlank() && File(it.filePath).exists() }
+                        .sortedBy { it.rank }
+                }
                 if (pendingCount > 0) {
                     Button(
                         onClick = onRenderAllPending,
@@ -203,6 +215,76 @@ fun ClipsScreen(
                             else "Render pending ($pendingCount)"
                         )
                     }
+                }
+                if (renderedClips.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = { onDownloadAllZip(renderedClips) },
+                            enabled = !batchZipInProgress,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("clips_download_all_zip_button")
+                        ) {
+                            if (batchZipInProgress) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.FolderZip,
+                                    contentDescription = "Download all clips as ZIP",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (batchZipInProgress) "Creating ZIP..."
+                                else "Download all (${renderedClips.size}) • ZIP + .txt"
+                            )
+                        }
+                        if (lastBatchZipFile != null && lastBatchZipFile.exists() && !batchZipInProgress) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val intent = BatchZipExporter.buildZipShareIntent(
+                                            context = context,
+                                            zipFile = lastBatchZipFile,
+                                            title = "ClipMint batch (${renderedClips.size} clips)"
+                                        )
+                                        context.startActivity(
+                                            android.content.Intent.createChooser(intent, "Share clips ZIP")
+                                        )
+                                    }.onFailure {
+                                        Toast.makeText(context, "Could not share ZIP.", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("clips_share_zip_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = "Share batch ZIP",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (batchZipMessage != null) {
+                    Text(
+                        text = batchZipMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (batchZipMessage.startsWith("Saved", ignoreCase = true)) StatusOk
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
             }
         }
