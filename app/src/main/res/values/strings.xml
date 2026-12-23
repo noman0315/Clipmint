@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">ClipMint</string>
     <string name="nav_create">Create</string>
-    <string name="nav_clips">Your Clips</string>
+    <string name="nav_clips">Your clips</string>
     <string name="nav_settings">Settings</string>
 
     <string name="first_run_title">Welcome to ClipMint</string>
@@ -20,7 +20,7 @@
     <string name="settings_about_mit">ClipMint Android port based on ClipMint (MIT License) by Parth Bhadana (github.com/kleZ799/clipmint). Uses youtubedl-android (GPL-3.0) and bundled FFmpeg.</string>
 
     <string name="create_phase1_title">Create workspace ready</string>
-    <string name="create_phase1_body">Phase 1 foundation is active. Source picking, yt-dlp download, and Groq Whisper transcription are scheduled in Phase 2.</string>
+    <string name="create_phase1_body">Source picking, downloading, and transcription are ready to go.</string>
     <string name="clips_empty_title">No clips yet</string>
-    <string name="clips_empty_body">Ranked short clips and run history will appear here once processing runs are added in Phases 2–4.</string>
+    <string name="clips_empty_body">Your ranked short clips and run history will appear here once you generate them from the Create tab.</string>
 </resources>

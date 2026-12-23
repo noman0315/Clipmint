@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,15 +53,16 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +81,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.media.SourceDownloader
+import com.example.core.media.SrtParser
+import com.example.core.ranking.PromptParser
 import com.example.core.render.MediaLibraryManager
 import com.example.data.local.ClipRunEntity
 import com.example.data.model.AiProvider
@@ -88,9 +93,17 @@ import com.example.data.model.PipelineProgressUi
 import com.example.data.model.SelfTestReport
 import com.example.data.model.SpokenLanguage
 import com.example.data.model.VideoQuality
+import com.example.ui.theme.AccentRed
+import com.example.ui.theme.ClipMintBrandHeader
+import com.example.ui.theme.ClipMintCardShape
+import com.example.ui.theme.ClipMintInputShape
+import com.example.ui.theme.ClipMintPillChip
+import com.example.ui.theme.NumberedSectionHeader
 import com.example.ui.theme.StatusErr
 import com.example.ui.theme.StatusOk
 import com.example.ui.theme.StatusWarn
+import com.example.ui.theme.clipMintCardBorder
+import com.example.ui.theme.clipMintCardColors
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -122,8 +135,6 @@ fun CreateScreen(
     rankingStatus: String?,
     isRendering: Boolean = false,
     renderMessage: String? = null,
-    sampleDownloading: Boolean,
-    onDownloadTestVideo: ((Uri) -> Unit, (String) -> Unit) -> Unit,
     onParsePrompt: (String) -> Unit,
     onSavePrompt: (String) -> Unit,
     onRankTranscript: (String, String?) -> Unit,
@@ -150,7 +161,6 @@ fun CreateScreen(
     var showLogs by remember { mutableStateOf(false) }
     var showMeteredDialog by remember { mutableStateOf(false) }
     var cookiesStatusMsg by remember { mutableStateOf<String?>(null) }
-    var sampleStatusMsg by remember { mutableStateOf<String?>(null) }
     var replacementKey by remember { mutableStateOf("") }
     var promptText by remember { mutableStateOf("") }
     var selectedKind by remember { mutableStateOf<String?>(null) }
@@ -166,7 +176,7 @@ fun CreateScreen(
     var autoEmojisEnabled by remember { mutableStateOf(true) }
     var selectedSrtUri by remember { mutableStateOf<Uri?>(null) }
     var selectedSrtName by remember { mutableStateOf<String?>(null) }
-    val localCtx = androidx.compose.ui.platform.LocalContext.current
+    val localCtx = LocalContext.current
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
@@ -179,7 +189,7 @@ fun CreateScreen(
 
     LaunchedEffect(selectedLocalUri) {
         selectedLocalName = selectedLocalUri?.let { uri ->
-            com.example.core.media.SrtParser.getDisplayName(localCtx, uri)
+            SrtParser.getDisplayName(localCtx, uri)
                 .ifBlank { uri.lastPathSegment ?: uri.toString() }
         }
     }
@@ -189,7 +199,7 @@ fun CreateScreen(
     ) { uri ->
         if (uri != null) {
             selectedLocalUri = uri
-            selectedLocalName = com.example.core.media.SrtParser.getDisplayName(localCtx, uri)
+            selectedLocalName = SrtParser.getDisplayName(localCtx, uri)
                 .ifBlank { uri.lastPathSegment ?: uri.toString() }
             urlInput = ""
             onClearChannelVideos()
@@ -201,7 +211,7 @@ fun CreateScreen(
     ) { uri ->
         if (uri != null) {
             selectedSrtUri = uri
-            selectedSrtName = com.example.core.media.SrtParser.getDisplayName(localCtx, uri)
+            selectedSrtName = SrtParser.getDisplayName(localCtx, uri)
         }
     }
 
@@ -219,13 +229,17 @@ fun CreateScreen(
     if (showMeteredDialog) {
         AlertDialog(
             onDismissRequest = { showMeteredDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Mobile data warning") },
             text = { Text("You are on a metered connection. Downloading a long video may use significant mobile data. Continue?") },
             confirmButton = {
-                Button(onClick = {
-                    showMeteredDialog = false
-                    onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
-                }) { Text("Download anyway") }
+                Button(
+                    onClick = {
+                        showMeteredDialog = false
+                        onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White)
+                ) { Text("Download anyway") }
             },
             dismissButton = {
                 TextButton(onClick = { showMeteredDialog = false }) { Text("Cancel") }
@@ -236,51 +250,53 @@ fun CreateScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text(
-                    text = "ClipMint",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "AI Shorts Studio",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+        // Top bar: Red play logo + "ClipMint" + compact engine status pill
+        ClipMintBrandHeader(
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+            trailing = {
+                Surface(
+                    onClick = onOpenSelfTest,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("create_self_test_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Memory,
+                            contentDescription = "Engine self-test",
+                            tint = if (selfTestReport.ffmpegFound) StatusOk else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (selfTestReport.ffmpegFound) "FFmpeg OK" else "Self-test",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             }
-            OutlinedButton(
-                onClick = onOpenSelfTest,
-                modifier = Modifier.testTag("create_self_test_chip")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Memory,
-                    contentDescription = "Engine self-test",
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (selfTestReport.ffmpegFound) "FFmpeg OK" else "Self-test",
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
-        }
+        )
 
         // Unfinished Run Resume Banner
         if (unfinishedRun != null && !pipeline.isActive && pipeline.stage != "done") {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                shape = RoundedCornerShape(16.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = clipMintCardBorder(),
+                shape = ClipMintCardShape
             ) {
                 Row(
                     modifier = Modifier
@@ -289,23 +305,25 @@ fun CreateScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Icon(Icons.Filled.Warning, contentDescription = null, tint = StatusWarn)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "A run didn't finish",
                             style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "${unfinishedRun.title} (${unfinishedRun.status})",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     Button(
                         onClick = { onResumeRun(unfinishedRun) },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
                         modifier = Modifier.testTag("resume_unfinished_run_button")
                     ) {
                         Text("Resume")
@@ -318,8 +336,9 @@ fun CreateScreen(
         if (pipeline.stage != "idle") {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
+                colors = clipMintCardColors(),
+                border = clipMintCardBorder(),
+                shape = ClipMintCardShape
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -339,7 +358,11 @@ fun CreateScreen(
                                 "done" -> Icon(Icons.Filled.CheckCircle, null, tint = StatusOk)
                                 "failed" -> Icon(Icons.Filled.Error, null, tint = StatusErr)
                                 "stopped", "paused" -> Icon(Icons.Filled.Warning, null, tint = StatusWarn)
-                                else -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                else -> CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = AccentRed
+                                )
                             }
                             Text(
                                 text = pipeline.title.ifBlank { pipeline.stage },
@@ -351,12 +374,14 @@ fun CreateScreen(
                         Text(
                             text = "${pipeline.percent}%",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+                            color = if (pipeline.stage == "done") StatusOk else AccentRed
                         )
                     }
 
                     LinearProgressIndicator(
                         progress = { (pipeline.percent / 100f).coerceIn(0f, 1f) },
+                        color = if (pipeline.stage == "done") StatusOk else AccentRed,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
@@ -385,6 +410,8 @@ fun CreateScreen(
                     if (pipeline.needsYouTubeSignIn) {
                         Button(
                             onClick = onOpenYouTubeSignIn,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -396,7 +423,6 @@ fun CreateScreen(
                         }
                     }
 
-                    // Inline key replacement box on quota/auth errors
                     if (pipeline.needsNewKeyForProvider != null) {
                         val targetProvider = pipeline.needsNewKeyForProvider
                         OutlinedTextField(
@@ -405,20 +431,20 @@ fun CreateScreen(
                             label = { Text("Paste new ${targetProvider.displayName} key") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
+                            shape = ClipMintInputShape,
                             trailingIcon = {
                                 TextButton(onClick = {
                                     val detected = AiProvider.detectFromKeyPrefix(replacementKey) ?: targetProvider
                                     onSaveApiKey(detected, replacementKey)
                                     replacementKey = ""
                                 }) {
-                                    Text("Save")
+                                    Text("Save", color = MaterialTheme.colorScheme.tertiary)
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
 
-                    // Controls
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -426,10 +452,13 @@ fun CreateScreen(
                         if (pipeline.isActive) {
                             OutlinedButton(
                                 onClick = onStopRun,
+                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .height(48.dp)
                                     .testTag("pipeline_stop_button"),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusErr)
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusErr),
+                                border = BorderStroke(1.dp, StatusErr.copy(alpha = 0.6f))
                             ) {
                                 Icon(Icons.Filled.Stop, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -440,7 +469,9 @@ fun CreateScreen(
                                 if (unfinishedRun != null) {
                                     Button(
                                         onClick = { onResumeRun(unfinishedRun) },
-                                        modifier = Modifier.weight(1f)
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
+                                        modifier = Modifier.weight(1f).height(48.dp)
                                     ) {
                                         Text("Try again / Resume")
                                     }
@@ -448,7 +479,9 @@ fun CreateScreen(
                             }
                             OutlinedButton(
                                 onClick = onClearPipelineCard,
-                                modifier = Modifier.weight(1f)
+                                shape = CircleShape,
+                                border = clipMintCardBorder(),
+                                modifier = Modifier.weight(1f).height(48.dp)
                             ) {
                                 Text("Dismiss")
                             }
@@ -457,17 +490,17 @@ fun CreateScreen(
 
                     // Transcript preview when complete
                     if (pipeline.stage == "done" && pipeline.transcriptPreview.isNotBlank()) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Filled.Subtitles, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.Subtitles, null, tint = StatusOk, modifier = Modifier.size(18.dp))
                             Text(
                                 text = "Transcript ready • ${pipeline.transcriptWordCount} words • ${pipeline.transcriptLanguage}" +
                                     if (pipeline.liveChatPath != null) " • Live chat saved" else "",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = StatusOk
                             )
                         }
                         Box(
@@ -486,6 +519,8 @@ fun CreateScreen(
                         Button(
                             onClick = { onRankTranscript(promptText, selectedKind) },
                             enabled = !rankingInProgress,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -495,29 +530,31 @@ fun CreateScreen(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
+                                    color = Color.White
                                 )
                                 Spacer(Modifier.width(8.dp))
                             }
-                            Text(if (rankingInProgress) "Ranking highlights..." else "Rank highlights (Phase 3)")
+                            Text(if (rankingInProgress) "Ranking highlights..." else "Rank highlights")
                         }
                         rankingStatus?.let { status ->
                             Text(
                                 text = status,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.clickable {
-                                    if (status.contains("Your Clips")) onOpenClipsTab()
+                                    if (status.contains("Your Clips", ignoreCase = true) ||
+                                        status.contains("Your clips", ignoreCase = true)
+                                    ) onOpenClipsTab()
                                 }
                             )
                         }
                     }
 
-                    // Expandable live log
                     if (pipeline.logs.isNotEmpty()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 40.dp)
                                 .clickable { showLogs = !showLogs }
                                 .padding(vertical = 2.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -549,17 +586,18 @@ fun CreateScreen(
             }
         }
 
-        // Source Selection Card
+        // 1. SOURCE CARD
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(16.dp)
+            colors = clipMintCardColors(),
+            border = clipMintCardBorder(),
+            shape = ClipMintCardShape
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("1. Source video", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                NumberedSectionHeader(number = 1, title = "Source")
 
                 OutlinedTextField(
                     value = urlInput,
@@ -574,6 +612,7 @@ fun CreateScreen(
                     placeholder = { Text("https://youtube.com/watch?v=... or /@channel") },
                     leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
                     singleLine = true,
+                    shape = ClipMintInputShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("create_url_input")
@@ -583,10 +622,12 @@ fun CreateScreen(
                     Button(
                         onClick = { onFetchChannelVideos(urlInput) },
                         enabled = !channelLoading,
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
                     ) {
                         if (channelLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                             Spacer(Modifier.width(8.dp))
                         }
                         Text(if (channelLoading) "Loading channel..." else "Load recent videos")
@@ -614,7 +655,7 @@ fun CreateScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Filled.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Filled.PlayArrow, null, tint = AccentRed)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = vid.title,
@@ -635,32 +676,20 @@ fun CreateScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Local video button
+                OutlinedButton(
+                    onClick = { videoPicker.launch(arrayOf("video/*")) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = clipMintCardBorder(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("create_pick_local_video_button")
                 ) {
-                    OutlinedButton(
-                        onClick = { videoPicker.launch(arrayOf("video/*")) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("create_pick_local_video_button")
-                    ) {
-                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (selectedLocalUri != null) "Change file" else "Local video")
-                    }
-                    OutlinedButton(
-                        onClick = { cookiesPicker.launch(arrayOf("text/plain", "*/*")) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("create_import_cookies_button")
-                    ) {
-                        Icon(Icons.Filled.Cookie, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (cookiesImported) "Cookies ✓" else "cookies.txt")
-                    }
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (selectedLocalUri != null) "Change local video" else "Local video")
                 }
 
                 selectedLocalUri?.let { uri ->
@@ -672,7 +701,8 @@ fun CreateScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -680,7 +710,7 @@ fun CreateScreen(
                         Icon(
                             imageVector = Icons.Filled.CheckCircle,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = StatusOk,
                             modifier = Modifier
                                 .padding(top = 2.dp)
                                 .size(16.dp)
@@ -689,7 +719,7 @@ fun CreateScreen(
                             Text(
                                 text = "Selected video:",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = StatusOk,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
@@ -700,101 +730,8 @@ fun CreateScreen(
                         }
                     }
                 }
-                TextButton(
-                    onClick = onOpenYouTubeSignIn,
-                    modifier = Modifier.testTag("create_youtube_signin_button")
-                ) {
-                    Text(if (cookiesImported) "Update YouTube sign-in cookies" else "Or sign in to YouTube in-app")
-                }
-                OutlinedButton(
-                    onClick = {
-                        onDownloadTestVideo(
-                            { uri ->
-                                selectedLocalUri = uri
-                                urlInput = ""
-                                onClearChannelVideos()
-                            },
-                            { msg -> sampleStatusMsg = msg }
-                        )
-                    },
-                    enabled = !sampleDownloading,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("create_download_test_video_button")
-                ) {
-                    if (sampleDownloading) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(if (sampleDownloading) "Downloading test video..." else "Download sample test video to phone")
-                }
-                sampleStatusMsg?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-                cookiesStatusMsg?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
 
-        // Quality & Spoken Language Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("2. Download & transcription", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-
-                Text("Quality", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    VideoQuality.entries.forEach { q ->
-                        FilterChip(
-                            selected = quality == q,
-                            onClick = { quality = q },
-                            label = { Text(q.label) },
-                            modifier = Modifier.testTag("create_quality_${q.id}")
-                        )
-                    }
-                }
-
-                ExposedDropdownMenuBox(
-                    expanded = langMenuExpanded,
-                    onExpandedChange = { langMenuExpanded = it }
-                ) {
-                    OutlinedTextField(
-                        value = "${language.label} (${language.code})",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Spoken language") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = langMenuExpanded) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor()
-                    )
-                    ExposedDropdownMenu(
-                        expanded = langMenuExpanded,
-                        onDismissRequest = { langMenuExpanded = false }
-                    ) {
-                        SpokenLanguage.entries.forEach { lang ->
-                            DropdownMenuItem(
-                                text = { Text("${lang.label} (${lang.code})") },
-                                onClick = {
-                                    language = lang
-                                    langMenuExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Text("Subtitle file (Optional — skip Whisper)", style = MaterialTheme.typography.titleSmall)
+                // .SRT / .VTT upload (same behaviour: skips Whisper when attached)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -802,13 +739,16 @@ fun CreateScreen(
                 ) {
                     OutlinedButton(
                         onClick = { srtPicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = clipMintCardBorder(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .testTag("create_pick_srt_button")
                     ) {
                         Icon(Icons.Filled.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = if (selectedSrtName != null) "Change .SRT / .VTT" else "Upload .SRT / .VTT",
                             maxLines = 1,
@@ -823,7 +763,7 @@ fun CreateScreen(
                             },
                             modifier = Modifier.testTag("create_clear_srt_button")
                         ) {
-                            Text("Remove")
+                            Text("Remove", color = StatusErr)
                         }
                     }
                 }
@@ -833,6 +773,7 @@ fun CreateScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(StatusOk.copy(alpha = 0.12f))
+                            .border(1.dp, StatusOk.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -867,42 +808,144 @@ fun CreateScreen(
                         Icon(
                             Icons.Filled.CloudUpload,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "No .SRT attached: cloud transcription (${settings.transcriptionEngine.label}) will upload audio chunks.",
+                            text = "Optional .SRT/.VTT skips Whisper. Otherwise ${settings.transcriptionEngine.label} transcribes audio chunks.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                // Cookies & Sign-in below
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { cookiesPicker.launch(arrayOf("text/plain", "*/*")) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = clipMintCardBorder(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("create_import_cookies_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.Cookie,
+                            contentDescription = null,
+                            tint = if (cookiesImported) StatusOk else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (cookiesImported) "Cookies ✓" else "cookies.txt")
+                    }
+                    TextButton(
+                        onClick = onOpenYouTubeSignIn,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("create_youtube_signin_button")
+                    ) {
+                        Text(
+                            text = if (cookiesImported) "Update sign-in" else "Sign in to YouTube",
+                            color = MaterialTheme.colorScheme.tertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                cookiesStatusMsg?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = StatusOk)
+                }
             }
         }
 
-        // Phase 3: What to make prompt box
+        // 2. WHAT TO MAKE CARD
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(16.dp)
+            colors = clipMintCardColors(),
+            border = clipMintCardBorder(),
+            shape = ClipMintCardShape
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("3. What to make (Phase 3)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                NumberedSectionHeader(number = 2, title = "What to make")
+
                 OutlinedTextField(
                     value = promptText,
                     onValueChange = { promptText = it },
                     label = { Text("Describe clips or exact range (e.g. '5 funny clips' or 'cut 0:05 to 0:25')") },
-                    minLines = 2,
-                    maxLines = 4,
+                    minLines = 4,
+                    maxLines = 6,
+                    shape = ClipMintInputShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("create_prompt_input")
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onParsePrompt(promptText) },
+                        shape = CircleShape,
+                        border = clipMintCardBorder(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                        modifier = Modifier.weight(1f).height(44.dp).minimumInteractiveComponentSize().testTag("create_parse_prompt_button")
+                    ) {
+                        Text("Preview plan")
+                    }
+                    OutlinedButton(
+                        onClick = { onSavePrompt(promptText) },
+                        enabled = promptText.isNotBlank(),
+                        shape = CircleShape,
+                        border = clipMintCardBorder(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                        modifier = Modifier.weight(1f).height(44.dp).minimumInteractiveComponentSize().testTag("create_save_prompt_button")
+                    ) {
+                        Text("Save prompt")
+                    }
+                }
+                if (parsedPromptReply.isNotBlank()) {
+                    Text(
+                        text = parsedPromptReply,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                // Shape / Aspect ratio
+                Text("Shape", style = MaterialTheme.typography.titleSmall)
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("9:16", "16:9", "1:1", "4:5").forEach { ar ->
+                        ClipMintPillChip(
+                            selected = selectedAspectRatio == ar,
+                            onClick = { selectedAspectRatio = ar },
+                            label = { Text(ar) },
+                            modifier = Modifier.testTag("create_ratio_${ar.replace(':', '_')}")
+                        )
+                    }
+                }
+
+                // Kind
+                Text("Kind", style = MaterialTheme.typography.titleSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(
@@ -913,7 +956,7 @@ fun CreateScreen(
                         "tutorial" to "Tutorial",
                         "sports" to "Sports"
                     ).forEach { (id, label) ->
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = selectedKind == id,
                             onClick = {
                                 selectedKind = id
@@ -928,47 +971,9 @@ fun CreateScreen(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { onParsePrompt(promptText) },
-                        modifier = Modifier.weight(1f).testTag("create_parse_prompt_button")
-                    ) {
-                        Text("Preview plan")
-                    }
-                    OutlinedButton(
-                        onClick = { onSavePrompt(promptText) },
-                        enabled = promptText.isNotBlank(),
-                        modifier = Modifier.weight(1f).testTag("create_save_prompt_button")
-                    ) {
-                        Text("Save prompt")
-                    }
-                }
-                if (parsedPromptReply.isNotBlank()) {
-                    Text(
-                        text = parsedPromptReply,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Text("Shape / Aspect ratio", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("9:16", "16:9", "1:1", "4:5").forEach { ar ->
-                        FilterChip(
-                            selected = selectedAspectRatio == ar,
-                            onClick = { selectedAspectRatio = ar },
-                            label = { Text(ar) },
-                            modifier = Modifier.testTag("create_ratio_${ar.replace(':', '_')}")
-                        )
-                    }
-                }
-
-                Text("Default clips", style = MaterialTheme.typography.titleSmall)
+                // Clip count
+                Text("Clip count", style = MaterialTheme.typography.titleSmall)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -982,7 +987,7 @@ fun CreateScreen(
                         50 to "50"
                     )
                     clipCountChoices.forEach { (count, label) ->
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = selectedClipCount == count,
                             onClick = { selectedClipCount = count },
                             label = { Text(label) },
@@ -995,7 +1000,7 @@ fun CreateScreen(
                 }
                 if (selectedClipCount == null) {
                     val promptCount = remember(promptText) {
-                        com.example.core.ranking.PromptParser.parseLocal(promptText).numClips
+                        PromptParser.parseLocal(promptText).numClips
                     }
                     Text(
                         text = if (promptCount != null) {
@@ -1010,11 +1015,12 @@ fun CreateScreen(
             }
         }
 
-        // 4. Edit Card (applied to every clip after it is cut)
+        // EDIT CARD (directly under What to make)
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(16.dp)
+            colors = clipMintCardColors(),
+            border = clipMintCardBorder(),
+            shape = ClipMintCardShape
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -1034,7 +1040,7 @@ fun CreateScreen(
                 }
 
                 Text(
-                    "Captions. Burned in, the spoken word lit up",
+                    "Captions — burned in with active word highlight",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1048,7 +1054,7 @@ fun CreateScreen(
                             "comic" to "COMIC"
                         )
                     ) { (id, label) ->
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = captionPreset == id,
                             onClick = { captionPreset = id },
                             label = { Text(label, fontWeight = if (id == "bold" || id == "punch") FontWeight.Black else FontWeight.Medium) },
@@ -1060,14 +1066,14 @@ fun CreateScreen(
                 Text("Font", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     item {
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = captionFont.isBlank(),
                             onClick = { captionFont = "" },
                             label = { Text("Style's own") }
                         )
                     }
                     items(MediaLibraryManager.BUILT_IN_FONTS) { font ->
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = captionFont == font,
                             onClick = { captionFont = font },
                             label = { Text(font) }
@@ -1075,14 +1081,13 @@ fun CreateScreen(
                     }
                 }
 
-                // Spoken word color dots
                 Text("Spoken word", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     item {
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = spokenWordColor.isBlank(),
                             onClick = { spokenWordColor = "" },
                             label = { Text("Style") }
@@ -1097,14 +1102,13 @@ fun CreateScreen(
                     }
                 }
 
-                // Other words color dots
                 Text("Other words", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     item {
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = otherWordsColor.isBlank(),
                             onClick = { otherWordsColor = "" },
                             label = { Text("Style") }
@@ -1119,11 +1123,10 @@ fun CreateScreen(
                     }
                 }
 
-                // Placement: Auto / Top / Middle / Bottom
                 Text("Placement", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf("Auto", "Top", "Middle", "Bottom")) { label ->
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = captionPlacementLabel == label,
                             onClick = { captionPlacementLabel = label },
                             label = { Text(label) },
@@ -1132,11 +1135,10 @@ fun CreateScreen(
                     }
                 }
 
-                // Size: Small / Medium / Large / Huge
                 Text("Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf("s" to "Small", "m" to "Medium", "l" to "Large", "xl" to "Huge")) { (id, label) ->
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = captionSize == id,
                             onClick = { captionSize = id },
                             label = { Text(label) },
@@ -1145,7 +1147,6 @@ fun CreateScreen(
                     }
                 }
 
-                // Auto emojis checkbox
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1174,9 +1175,8 @@ fun CreateScreen(
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-                // Screen layout / Split screen auto-detection
                 Text("Screen layout (9:16)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1188,7 +1188,7 @@ fun CreateScreen(
                         "facetrack" to "Face track",
                         "center" to "Center"
                     ).forEach { (id, label) ->
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = selectedLayoutMode == id,
                             onClick = { selectedLayoutMode = id },
                             label = { Text(label) },
@@ -1232,74 +1232,174 @@ fun CreateScreen(
             musicLevel = "medium"
         )
 
-        // One-Click Generate Shorts Button (fetch -> transcribe -> rank -> auto-edit & render)
-        Button(
-            onClick = {
-                val local = selectedLocalUri
-                if (local != null) {
-                    onGenerateShorts(
-                        local.toString(),
-                        true,
-                        quality,
-                        language,
-                        promptText,
-                        selectedKind,
-                        selectedAspectRatio,
-                        selectedClipCount,
-                        currentDefaultLook,
-                        selectedSrtUri?.toString()
+        // 3. RENDER CARD (Quality, spoken language, main red button)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = clipMintCardColors(),
+            border = clipMintCardBorder(),
+            shape = ClipMintCardShape
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                NumberedSectionHeader(number = 3, title = "Render")
+
+                Text("Quality", style = MaterialTheme.typography.titleSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    VideoQuality.entries.forEach { q ->
+                        ClipMintPillChip(
+                            selected = quality == q,
+                            onClick = { quality = q },
+                            label = { Text(q.label) },
+                            modifier = Modifier.testTag("create_quality_${q.id}")
+                        )
+                    }
+                }
+
+                ExposedDropdownMenuBox(
+                    expanded = langMenuExpanded,
+                    onExpandedChange = { langMenuExpanded = it }
+                ) {
+                    OutlinedTextField(
+                        value = "${language.label} (${language.code})",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Spoken language") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = langMenuExpanded) },
+                        shape = ClipMintInputShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor()
                     )
-                } else if (onIsMeteredNetwork()) {
-                    showMeteredDialog = true
-                } else {
-                    onGenerateShorts(
-                        urlInput.trim(),
-                        false,
-                        quality,
-                        language,
-                        promptText,
-                        selectedKind,
-                        selectedAspectRatio,
-                        selectedClipCount,
-                        currentDefaultLook,
-                        selectedSrtUri?.toString()
+                    ExposedDropdownMenu(
+                        expanded = langMenuExpanded,
+                        onDismissRequest = { langMenuExpanded = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        SpokenLanguage.entries.forEach { lang ->
+                            DropdownMenuItem(
+                                text = { Text("${lang.label} (${lang.code})") },
+                                onClick = {
+                                    language = lang
+                                    langMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Main red button
+                Button(
+                    onClick = {
+                        val local = selectedLocalUri
+                        if (local != null) {
+                            onGenerateShorts(
+                                local.toString(),
+                                true,
+                                quality,
+                                language,
+                                promptText,
+                                selectedKind,
+                                selectedAspectRatio,
+                                selectedClipCount,
+                                currentDefaultLook,
+                                selectedSrtUri?.toString()
+                            )
+                        } else if (onIsMeteredNetwork()) {
+                            showMeteredDialog = true
+                        } else {
+                            onGenerateShorts(
+                                urlInput.trim(),
+                                false,
+                                quality,
+                                language,
+                                promptText,
+                                selectedKind,
+                                selectedAspectRatio,
+                                selectedClipCount,
+                                currentDefaultLook,
+                                selectedSrtUri?.toString()
+                            )
+                        }
+                    },
+                    enabled = canStart && !rankingInProgress && !isRendering,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentRed,
+                        contentColor = Color.White,
+                        disabledContainerColor = AccentRed.copy(alpha = 0.35f),
+                        disabledContentColor = Color.White.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("create_generate_shorts_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    if (pipeline.isActive || rankingInProgress || isRendering) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    val countLabel = if (selectedClipCount != null) {
+                        "$selectedClipCount"
+                    } else {
+                        val pCount = PromptParser.parseLocal(promptText).numClips
+                        if (pCount != null) "$pCount from prompt" else "Custom"
+                    }
+                    Text(
+                        text = when {
+                            isRendering -> "Rendering Shorts..."
+                            pipeline.isActive || rankingInProgress -> "Generating Shorts..."
+                            else -> "Generate Shorts ($countLabel • $selectedAspectRatio)"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
                     )
                 }
-            },
-            enabled = canStart && !rankingInProgress && !isRendering,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .testTag("create_generate_shorts_button"),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            if (pipeline.isActive || rankingInProgress || isRendering) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary
-                )
-            } else {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+
+                // Secondary step-by-step button
+                OutlinedButton(
+                    onClick = {
+                        val local = selectedLocalUri
+                        if (local != null) {
+                            onStartRun(local.toString(), true, quality, language, selectedSrtUri?.toString())
+                        } else if (onIsMeteredNetwork()) {
+                            showMeteredDialog = true
+                        } else {
+                            onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
+                        }
+                    },
+                    enabled = canStart,
+                    border = clipMintCardBorder(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("create_start_phase2_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = when {
+                            pipeline.isActive -> "Processing..."
+                            selectedSrtUri != null -> "Import video & .SRT only"
+                            else -> "Fetch & Transcribe only"
+                        },
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
-            Spacer(Modifier.width(8.dp))
-            val countLabel = if (selectedClipCount != null) {
-                "$selectedClipCount"
-            } else {
-                val pCount = com.example.core.ranking.PromptParser.parseLocal(promptText).numClips
-                if (pCount != null) "$pCount from prompt" else "Custom"
-            }
-            Text(
-                text = when {
-                    isRendering -> "Rendering Shorts..."
-                    pipeline.isActive || rankingInProgress -> "Generating Shorts..."
-                    else -> "Generate Shorts ($countLabel • $selectedAspectRatio)"
-                },
-                style = MaterialTheme.typography.titleSmall
-            )
         }
 
-        // Inline Render Section inside Create tab (keeps auto-rendering visible here while Clips tab only plays/downloads)
+        // Inline Render Status Section inside Create tab
         if (isRendering || renderMessage != null || rankingStatus != null) {
             val isErrorStatus = (rankingStatus ?: renderMessage ?: "").let {
                 it.contains("fail", ignoreCase = true) || it.contains("crash", ignoreCase = true) || it.contains("error", ignoreCase = true)
@@ -1315,10 +1415,18 @@ fun CreateScreen(
                     containerColor = when {
                         isDoneStatus -> StatusOk.copy(alpha = 0.12f)
                         isErrorStatus && !isRendering -> StatusErr.copy(alpha = 0.10f)
-                        else -> MaterialTheme.colorScheme.surfaceVariant
+                        else -> MaterialTheme.colorScheme.surface
                     }
                 ),
-                shape = RoundedCornerShape(16.dp)
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        isDoneStatus -> StatusOk.copy(alpha = 0.45f)
+                        isErrorStatus && !isRendering -> StatusErr.copy(alpha = 0.45f)
+                        else -> MaterialTheme.colorScheme.outline
+                    }
+                ),
+                shape = ClipMintCardShape
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -1332,11 +1440,12 @@ fun CreateScreen(
                         when {
                             isRendering || rankingInProgress -> CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp
+                                strokeWidth = 2.dp,
+                                color = AccentRed
                             )
                             isDoneStatus -> Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = StatusOk)
                             isErrorStatus -> Icon(Icons.Filled.Error, contentDescription = null, tint = StatusErr)
-                            else -> Icon(Icons.Filled.Subtitles, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            else -> Icon(Icons.Filled.Subtitles, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
                         }
                         Text(
                             text = when {
@@ -1353,6 +1462,8 @@ fun CreateScreen(
                     }
                     if (isRendering) {
                         LinearProgressIndicator(
+                            color = AccentRed,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
@@ -1380,26 +1491,32 @@ fun CreateScreen(
                         if (isRendering) {
                             OutlinedButton(
                                 onClick = onStopRun,
+                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
                                     .testTag("create_render_stop_button"),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusErr)
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusErr),
+                                border = BorderStroke(1.dp, StatusErr.copy(alpha = 0.6f))
                             ) {
                                 Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Stop render")
                             }
                         }
-                        if (isDoneStatus || (rankingStatus?.contains("Your Clips", ignoreCase = true) == true)) {
+                        if (isDoneStatus || (rankingStatus?.contains("Your Clips", ignoreCase = true) == true) ||
+                            (rankingStatus?.contains("Your clips", ignoreCase = true) == true)
+                        ) {
                             Button(
                                 onClick = onOpenClipsTab,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
                                     .testTag("create_open_clips_button")
                             ) {
-                                Text("Open Your Clips")
+                                Text("Open Your clips")
                             }
                         }
                     }
@@ -1407,41 +1524,15 @@ fun CreateScreen(
             }
         }
 
-        // Secondary step-by-step button
-        OutlinedButton(
-            onClick = {
-                val local = selectedLocalUri
-                if (local != null) {
-                    onStartRun(local.toString(), true, quality, language, selectedSrtUri?.toString())
-                } else if (onIsMeteredNetwork()) {
-                    showMeteredDialog = true
-                } else {
-                    onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
-                }
-            },
-            enabled = canStart,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("create_start_phase2_button"),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Text(
-                text = when {
-                    pipeline.isActive -> "Processing..."
-                    selectedSrtUri != null -> "Import video & .SRT only"
-                    else -> "Fetch & Transcribe only"
-                },
-                style = MaterialTheme.typography.labelLarge
-            )
-        }
-
         if (selectedSrtUri == null && !settings.hasKeyFor(AiProvider.GROQ) && !settings.hasKeyFor(AiProvider.GEMINI)) {
             TextButton(
                 onClick = onOpenSettings,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             ) {
-                Text("Add a Groq or Gemini key in Settings (or upload an .SRT file)")
+                Text(
+                    text = "Add a Groq or Gemini key in Settings (or upload an .SRT file)",
+                    color = MaterialTheme.colorScheme.tertiary
+                )
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -1463,16 +1554,24 @@ private fun CreateColorDot(
     }
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .minimumInteractiveComponentSize()
+            .size(44.dp)
             .clip(CircleShape)
-            .border(
-                width = if (selected) 3.dp else 1.dp,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                shape = CircleShape
-            )
-            .padding(3.dp)
-            .clip(CircleShape)
-            .background(swatch)
-            .clickable(onClick = onClick)
-    )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .border(
+                    width = if (selected) 2.5.dp else 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline,
+                    shape = CircleShape
+                )
+                .padding(3.dp)
+                .clip(CircleShape)
+                .background(swatch)
+        )
+    }
 }

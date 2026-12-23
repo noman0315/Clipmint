@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.boost.ClipBoostData
 import com.example.core.render.ClipRenderer
 import com.example.data.local.ClipEntity
+import com.example.ui.theme.ClipMintPillChip
 import com.example.ui.theme.StatusOk
 import java.io.File
 
@@ -172,7 +173,7 @@ fun ClipBoostSheet(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(BoostPlatform.entries) { p ->
                     val posted = p.id in boost.postedPlatforms
-                    FilterChip(
+                    ClipMintPillChip(
                         selected = selectedPlatform == p,
                         onClick = { selectedPlatform = p },
                         leadingIcon = {

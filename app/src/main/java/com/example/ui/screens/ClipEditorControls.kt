@@ -74,6 +74,10 @@ import com.example.core.ranking.PromptParser
 import com.example.core.render.MediaLibraryManager
 import com.example.data.local.ClipEntity
 import com.example.data.model.ClipEditOptions
+import com.example.ui.theme.ClipMintCardShape
+import com.example.ui.theme.ClipMintPillChip
+import com.example.ui.theme.clipMintCardBorder
+import com.example.ui.theme.clipMintCardColors
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import java.io.File
@@ -181,27 +185,17 @@ fun ClipEditorCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(16.dp)
+        colors = clipMintCardColors(),
+        border = clipMintCardBorder(),
+        shape = ClipMintCardShape
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Edit clip", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "Phase 5 Tools",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+            Text("Edit clip", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
-            // Single-row swipeable tab chips optimized for mobile
+            // Single-row swipeable pill tab chips optimized for mobile
             androidx.compose.foundation.lazy.LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -214,7 +208,7 @@ fun ClipEditorCard(
                         EditorTab.TEXT -> Icons.Filled.TextFields
                         EditorTab.EXTRAS -> Icons.Filled.VideoLibrary
                     }
-                    FilterChip(
+                    ClipMintPillChip(
                         selected = activeTab == tab,
                         onClick = { activeTab = tab },
                         leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -317,7 +311,7 @@ fun ClipEditorCard(
                     Text("Aspect ratio", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("9:16", "4:5", "1:1", "16:9").forEach { ar ->
-                            FilterChip(
+                            ClipMintPillChip(
                                 selected = options.aspectRatio == ar,
                                 onClick = { onOptionsChange(options.copy(aspectRatio = ar)) },
                                 label = { Text(ar) }
@@ -333,7 +327,7 @@ fun ClipEditorCard(
                             "stacked" to "Split screen",
                             "center" to "Center"
                         ).forEach { (id, label) ->
-                            FilterChip(
+                            ClipMintPillChip(
                                 selected = options.layoutMode == id,
                                 onClick = { onOptionsChange(options.copy(layoutMode = id)) },
                                 label = { Text(label) }
@@ -385,7 +379,7 @@ fun ClipEditorCard(
                     Text("Caption style", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("bold", "punch", "clean", "comic", "off").forEach { preset ->
-                            FilterChip(
+                            ClipMintPillChip(
                                 selected = options.captionPreset == preset,
                                 onClick = { onOptionsChange(options.copy(captionPreset = preset)) },
                                 label = { Text(preset.replaceFirstChar { it.uppercase() }) }
@@ -396,14 +390,14 @@ fun ClipEditorCard(
                     Text("Caption font", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
-                            FilterChip(
+                            ClipMintPillChip(
                                 selected = options.captionFont.isBlank(),
                                 onClick = { onOptionsChange(options.copy(captionFont = "")) },
                                 label = { Text("Preset default") }
                             )
                         }
                         items(MediaLibraryManager.BUILT_IN_FONTS) { font ->
-                            FilterChip(
+                            ClipMintPillChip(
                                 selected = options.captionFont == font,
                                 onClick = { onOptionsChange(options.copy(captionFont = font)) },
                                 label = { Text(font) }
@@ -445,7 +439,7 @@ fun ClipEditorCard(
                             Text("Size", style = MaterialTheme.typography.labelMedium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 listOf("s", "m", "l", "xl").forEach { sz ->
-                                    FilterChip(
+                                    ClipMintPillChip(
                                         selected = options.captionSize == sz,
                                         onClick = { onOptionsChange(options.copy(captionSize = sz)) },
                                         label = { Text(sz.uppercase()) }
@@ -463,7 +457,7 @@ fun ClipEditorCard(
                             ClipEditOptions.PLACEMENT_MIDDLE to "Middle",
                             ClipEditOptions.PLACEMENT_BOTTOM to "Bottom"
                         ).forEach { (pos, lbl) ->
-                            FilterChip(
+                            ClipMintPillChip(
                                 selected = kotlin.math.abs(options.captionPlacement - pos) < 0.08,
                                 onClick = { onOptionsChange(options.copy(captionPlacement = pos)) },
                                 label = { Text(lbl) },
@@ -519,7 +513,7 @@ fun ClipEditorCard(
                     Text("Music volume level", style = MaterialTheme.typography.labelSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("low" to "Low (10%)", "medium" to "Medium (20%)", "high" to "High (35%)").forEach { (id, lbl) ->
-                            FilterChip(
+                            ClipMintPillChip(
                                 selected = options.musicLevel.equals(id, ignoreCase = true),
                                 onClick = {
                                     onOptionsChange(
@@ -564,7 +558,7 @@ fun ClipEditorCard(
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(listOf("whoosh", "pop", "ding", "boom", "laugh")) { tag ->
-                            FilterChip(
+                            ClipMintPillChip(
                                 selected = sfxTagChoice == tag,
                                 onClick = { sfxTagChoice = tag },
                                 label = { Text(tag.replaceFirstChar { it.uppercase() }) }
@@ -595,7 +589,7 @@ fun ClipEditorCard(
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(MediaLibraryManager.REACTION_PRESETS) { preset ->
-                            FilterChip(
+                            ClipMintPillChip(
                                 selected = options.reactionEmoji == preset.emoji && options.reactionImagePath.isNullOrBlank(),
                                 onClick = {
                                     onOptionsChange(options.copy(reactionEmoji = preset.emoji, reactionImagePath = null))
@@ -642,7 +636,7 @@ fun ClipEditorCard(
                     if (!options.logoPath.isNullOrBlank()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("top_left" to "Top L", "top_right" to "Top R", "bottom_left" to "Bot L", "bottom_right" to "Bot R").forEach { (id, lbl) ->
-                                FilterChip(
+                                ClipMintPillChip(
                                     selected = options.logoCorner == id,
                                     onClick = { onOptionsChange(options.copy(logoCorner = id)) },
                                     label = { Text(lbl) }

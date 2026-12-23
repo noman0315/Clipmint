@@ -82,7 +82,7 @@ enum class ThemeMode(val id: String, val label: String) {
 
     companion object {
         fun fromId(id: String?): ThemeMode =
-            entries.firstOrNull { it.id == id } ?: SYSTEM
+            entries.firstOrNull { it.id == id } ?: DARK
     }
 }
 
@@ -195,7 +195,7 @@ data class AppSettings(
     val chunkMinutes: Int = 20,
     val chunkOverlapSeconds: Int = 60,
     val videoEncoder: VideoEncoderMode = VideoEncoderMode.AUTO,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val appLanguage: AppLanguage = AppLanguage.ENGLISH,
     val dailyApiCap: Int = 0,
     val lastYtDlpUpdateCheckMillis: Long = 0L,

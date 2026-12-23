@@ -63,9 +63,16 @@ import com.example.core.ranking.PromptParser
 import com.example.core.render.BatchZipExporter
 import com.example.core.render.ClipRenderer
 import com.example.data.local.ClipEntity
+import com.example.ui.theme.AccentRed
+import com.example.ui.theme.ClipMintBrandHeader
+import com.example.ui.theme.ClipMintCardShape
+import com.example.ui.theme.ClipMintInputShape
+import com.example.ui.theme.ClipMintPillChip
 import com.example.ui.theme.StatusErr
 import com.example.ui.theme.StatusOk
 import com.example.ui.theme.StatusWarn
+import com.example.ui.theme.clipMintCardBorder
+import com.example.ui.theme.clipMintCardColors
 import java.io.File
 
 private enum class ClipSortMode(val label: String) {
@@ -160,13 +167,16 @@ fun ClipsScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ClipMintBrandHeader(
+                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "Your Clips", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(text = "Your clips", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
                         text = "${filtered.size} clip(s)",
                         style = MaterialTheme.typography.labelMedium,
@@ -179,13 +189,13 @@ fun ClipsScreen(
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     placeholder = { Text("Search clips...") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = ClipMintInputShape,
                     modifier = Modifier.fillMaxWidth()
                 )
-                // Single-row swipeable sort chips for narrow mobile screens
+                // Single-row swipeable pill sort chips
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(ClipSortMode.entries) { mode ->
-                        FilterChip(
+                        ClipMintPillChip(
                             selected = sortMode == mode,
                             onClick = { sortMode = mode },
                             label = { Text(mode.label) }
@@ -303,8 +313,9 @@ fun ClipsScreen(
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
+                colors = clipMintCardColors(),
+                border = clipMintCardBorder(),
+                shape = ClipMintCardShape
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -321,15 +332,15 @@ fun ClipsScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentRed)
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
                             ) {
                                 Text(
                                     text = "#${clip.rank}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = androidx.compose.ui.graphics.Color.White
                                 )
                             }
                             Text(

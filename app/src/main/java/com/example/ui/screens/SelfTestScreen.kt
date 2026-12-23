@@ -55,9 +55,12 @@ import androidx.compose.ui.unit.dp
 import com.example.core.media.WhisperTestResult
 import com.example.data.model.SelfTestReport
 import com.example.data.model.TranscriptionEngine
+import com.example.ui.theme.ClipMintCardShape
 import com.example.ui.theme.StatusErr
 import com.example.ui.theme.StatusOk
 import com.example.ui.theme.StatusWarn
+import com.example.ui.theme.clipMintCardBorder
+import com.example.ui.theme.clipMintCardColors
 import java.text.DateFormat
 import java.util.Date
 
@@ -71,12 +74,15 @@ fun SelfTestScreen(
     transcriptionEngine: TranscriptionEngine,
     hasGroqKey: Boolean,
     whisperTestResult: WhisperTestResult?,
+    sampleDownloading: Boolean = false,
+    onDownloadTestVideo: ((android.net.Uri) -> Unit, (String) -> Unit) -> Unit = { _, _ -> },
     onRunSelfTest: () -> Unit,
     onUpdateYtDlp: () -> Unit,
     onTestWhisper: () -> Unit,
     onBack: () -> Unit
 ) {
     var showRawLog by remember { mutableStateOf(false) }
+    var sampleStatusMsg by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
@@ -111,10 +117,9 @@ fun SelfTestScreen(
             // Summary Banner
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                ),
-                shape = RoundedCornerShape(16.dp)
+                colors = clipMintCardColors(),
+                border = clipMintCardBorder(),
+                shape = ClipMintCardShape
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -212,8 +217,9 @@ fun SelfTestScreen(
             // Whisper Transcription Check Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
+                colors = clipMintCardColors(),
+                border = clipMintCardBorder(),
+                shape = ClipMintCardShape
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -276,8 +282,9 @@ fun SelfTestScreen(
             // Downloader Check Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
+                colors = clipMintCardColors(),
+                border = clipMintCardBorder(),
+                shape = ClipMintCardShape
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -302,8 +309,9 @@ fun SelfTestScreen(
             // FFmpeg Capabilities Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(16.dp)
+                colors = clipMintCardColors(),
+                border = clipMintCardBorder(),
+                shape = ClipMintCardShape
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -358,12 +366,71 @@ fun SelfTestScreen(
                 }
             }
 
+            // Sample test video download card (moved from Create screen)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = clipMintCardColors(),
+                border = clipMintCardBorder(),
+                shape = ClipMintCardShape
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Sample test video",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Download a small public MP4 video to your phone so you can pick it under Local video in Create.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onDownloadTestVideo(
+                                { uri ->
+                                    sampleStatusMsg = "Saved on device: ${uri.lastPathSegment ?: uri}"
+                                },
+                                { msg -> sampleStatusMsg = msg }
+                            )
+                        },
+                        enabled = !sampleDownloading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("self_test_download_sample_video_button")
+                    ) {
+                        if (sampleDownloading) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        } else {
+                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (sampleDownloading) "Downloading test video..." else "Download sample test video to phone")
+                    }
+                    sampleStatusMsg?.let { status ->
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (status.startsWith("Saved", ignoreCase = true) || status.contains("saved", ignoreCase = true)) {
+                                StatusOk
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+            }
+
             // Raw diagnostics expandable section
             if (report.rawDetails.isNotBlank()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(16.dp)
+                    colors = clipMintCardColors(),
+                    border = clipMintCardBorder(),
+                    shape = ClipMintCardShape
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(

@@ -18,12 +18,16 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -168,29 +172,46 @@ class MainActivity : ComponentActivity() {
                         containerColor = MaterialTheme.colorScheme.background,
                         bottomBar = {
                             if (showBottomBar) {
-                                NavigationBar {
-                                    bottomTabs.forEach { tab ->
-                                        val selected = currentRoute == tab.route
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = {
-                                                navController.navigate(tab.route) {
-                                                    popUpTo(navController.graph.findStartDestination().id) {
-                                                        saveState = true
+                                Column {
+                                    HorizontalDivider(
+                                        thickness = 1.dp,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
+                                    NavigationBar(
+                                        containerColor = MaterialTheme.colorScheme.background,
+                                        contentColor = MaterialTheme.colorScheme.onBackground,
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        bottomTabs.forEach { tab ->
+                                            val selected = currentRoute == tab.route
+                                            NavigationBarItem(
+                                                selected = selected,
+                                                onClick = {
+                                                    navController.navigate(tab.route) {
+                                                        popUpTo(navController.graph.findStartDestination().id) {
+                                                            saveState = true
+                                                        }
+                                                        launchSingleTop = true
+                                                        restoreState = true
                                                     }
-                                                    launchSingleTop = true
-                                                    restoreState = true
-                                                }
-                                            },
-                                            icon = {
-                                                Icon(
-                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                    contentDescription = stringResource(tab.labelRes)
-                                                )
-                                            },
-                                            label = { Text(stringResource(tab.labelRes)) },
-                                            modifier = Modifier.testTag(tab.testTag)
-                                        )
+                                                },
+                                                icon = {
+                                                    Icon(
+                                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                        contentDescription = stringResource(tab.labelRes)
+                                                    )
+                                                },
+                                                label = { Text(stringResource(tab.labelRes)) },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    selectedIconColor = MaterialTheme.colorScheme.onBackground,
+                                                    selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                                                    indicatorColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                                ),
+                                                modifier = Modifier.testTag(tab.testTag)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -240,8 +261,6 @@ class MainActivity : ComponentActivity() {
                                         rankingStatus = rankingStatus,
                                         isRendering = renderingClipId != null,
                                         renderMessage = renderMessage,
-                                        sampleDownloading = sampleDownloading,
-                                        onDownloadTestVideo = viewModel::downloadTestVideo,
                                         onParsePrompt = { text -> viewModel.parsePrompt(text) },
                                         onSavePrompt = viewModel::savePrompt,
                                         onRankTranscript = { prompt, kind ->
@@ -382,6 +401,8 @@ class MainActivity : ComponentActivity() {
                                         transcriptionEngine = settings.transcriptionEngine,
                                         hasGroqKey = settings.effectiveGroqKey().isNotBlank(),
                                         whisperTestResult = whisperTestResult,
+                                        sampleDownloading = sampleDownloading,
+                                        onDownloadTestVideo = viewModel::downloadTestVideo,
                                         onRunSelfTest = viewModel::runSelfTest,
                                         onUpdateYtDlp = viewModel::updateYtDlpEngine,
                                         onTestWhisper = viewModel::testGroqWhisper,
