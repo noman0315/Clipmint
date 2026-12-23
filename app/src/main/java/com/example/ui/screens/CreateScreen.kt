@@ -179,6 +179,7 @@ fun CreateScreen(
     var langMenuExpanded by remember { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
     var showMeteredDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingMeteredAction by rememberSaveable { mutableStateOf("generate") }
     var cookiesStatusMsg by rememberSaveable { mutableStateOf<String?>(null) }
     var replacementKey by rememberSaveable { mutableStateOf("") }
     var promptText by rememberSaveable { mutableStateOf("") }
@@ -311,35 +312,6 @@ fun CreateScreen(
     val isChannelInput = remember(urlInput) { SourceDownloader.isChannelUrl(urlInput) }
     val canStart = (selectedLocalUri != null || (SourceDownloader.looksLikeUrl(urlInput) && !isChannelInput)) && !pipeline.isActive && !isRendering
 
-    if (showMeteredDialog) {
-        AlertDialog(
-            onDismissRequest = { showMeteredDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Mobile data warning") },
-            text = {
-                Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text("You are on a metered connection. Downloading a long video may use significant mobile data. Continue?")
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showMeteredDialog = false
-                        onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Download anyway") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showMeteredDialog = false },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Cancel") }
-            }
-        )
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -423,7 +395,7 @@ fun CreateScreen(
                         onClick = { onResumeRun(unfinishedRun) },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-                        modifier = Modifier.testTag("resume_unfinished_run_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("resume_unfinished_run_button")
                     ) {
                         Text("Resume")
                     }
@@ -513,7 +485,7 @@ fun CreateScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("error_youtube_signin_button")
                         ) {
                             Icon(Icons.Filled.Cookie, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -554,7 +526,7 @@ fun CreateScreen(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("pipeline_stop_button"),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusErr),
                                 border = BorderStroke(1.dp, StatusErr.copy(alpha = 0.6f))
@@ -570,7 +542,7 @@ fun CreateScreen(
                                         onClick = { onResumeRun(unfinishedRun) },
                                         shape = CircleShape,
                                         colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-                                        modifier = Modifier.weight(1f).height(48.dp)
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                     ) {
                                         Text("Try again / Resume")
                                     }
@@ -580,7 +552,7 @@ fun CreateScreen(
                                 onClick = onClearPipelineCard,
                                 shape = CircleShape,
                                 border = clipMintCardBorder(),
-                                modifier = Modifier.weight(1f).height(48.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Text("Dismiss")
                             }
@@ -622,7 +594,7 @@ fun CreateScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("create_rank_highlights_button")
                         ) {
                             if (rankingInProgress) {
@@ -723,7 +695,7 @@ fun CreateScreen(
                         enabled = !channelLoading,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     ) {
                         if (channelLoading) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
@@ -783,7 +755,7 @@ fun CreateScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("create_pick_local_video_button")
                 ) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -843,7 +815,7 @@ fun CreateScreen(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("create_pick_srt_button")
                     ) {
                         Icon(Icons.Filled.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1235,14 +1207,21 @@ fun CreateScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Edit", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Edit",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
                     Text(
                         "Applied to every clip",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -1454,11 +1433,12 @@ fun CreateScreen(
                 )
 
                 // 7. Logo in the corner (shown only if a logo exists)
-                val logoExists = !savedLogoPath.isNullOrBlank() && File(savedLogoPath!!).exists()
-                if (logoExists) {
+                val currentLogoPath = savedLogoPath
+                val logoExists = !currentLogoPath.isNullOrBlank() && File(currentLogoPath).exists()
+                if (logoExists && currentLogoPath != null) {
                     CreateEditToggleRow(
                         title = "Logo in the corner",
-                        subtitle = File(savedLogoPath!!).name,
+                        subtitle = File(currentLogoPath).name,
                         checked = editDefaults.showLogo,
                         testTag = "create_toggle_logo",
                         onCheckedChange = { updateEdit(editDefaults.copy(showLogo = it)) }
@@ -1484,10 +1464,10 @@ fun CreateScreen(
                         }
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     OutlinedButton(
                         onClick = {
@@ -1500,13 +1480,14 @@ fun CreateScreen(
                     ) {
                         Text(if (logoExists) "Change logo" else "Add logo")
                     }
-                    if (logoExists) {
+                    if (logoExists && currentLogoPath != null) {
                         TextButton(
                             onClick = {
-                                runCatching { File(savedLogoPath!!).delete() }
+                                runCatching { File(currentLogoPath).delete() }
                                 savedLogoPath = MediaLibraryManager.listLogos(localCtx).firstOrNull()?.absolutePath
                                 updateEdit(editDefaults.copy(logoPath = savedLogoPath, showLogo = savedLogoPath != null && editDefaults.showLogo))
-                            }
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text("Remove", color = StatusErr)
                         }
@@ -1625,6 +1606,64 @@ fun CreateScreen(
             resolvedLogoPath = resolvedLogoPath
         ).copy(languageCode = language.code)
 
+        if (showMeteredDialog) {
+            AlertDialog(
+                onDismissRequest = { showMeteredDialog = false },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = { Text("Mobile data warning") },
+                text = {
+                    Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        Text("You are on a metered connection. Downloading a long video may use significant mobile data. Continue?")
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showMeteredDialog = false
+                            when (pendingMeteredAction) {
+                                "captions_only" -> onBurnCaptionsOnly(
+                                    urlInput.trim(),
+                                    false,
+                                    quality,
+                                    language,
+                                    effectiveAspectRatio,
+                                    currentDefaultLook,
+                                    selectedSrtUri?.toString()
+                                )
+                                "start" -> onStartRun(
+                                    urlInput.trim(),
+                                    false,
+                                    quality,
+                                    language,
+                                    selectedSrtUri?.toString()
+                                )
+                                else -> onGenerateShorts(
+                                    urlInput.trim(),
+                                    false,
+                                    quality,
+                                    language,
+                                    promptText,
+                                    selectedKind,
+                                    effectiveAspectRatio,
+                                    effectiveClipCount,
+                                    currentDefaultLook,
+                                    selectedSrtUri?.toString()
+                                )
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Download anyway") }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showMeteredDialog = false },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Cancel") }
+                }
+            )
+        }
+
         // LIVE PREVIEW CARD
         CreatePreviewCard(
             effectiveAspectRatio = effectiveAspectRatio,
@@ -1716,6 +1755,7 @@ fun CreateScreen(
                                     selectedSrtUri?.toString()
                                 )
                             } else if (onIsMeteredNetwork()) {
+                                pendingMeteredAction = "captions_only"
                                 showMeteredDialog = true
                             } else {
                                 onBurnCaptionsOnly(
@@ -1742,6 +1782,7 @@ fun CreateScreen(
                                 selectedSrtUri?.toString()
                             )
                         } else if (onIsMeteredNetwork()) {
+                            pendingMeteredAction = "generate"
                             showMeteredDialog = true
                         } else {
                             onGenerateShorts(
@@ -1807,6 +1848,7 @@ fun CreateScreen(
                         if (local != null) {
                             onStartRun(local.toString(), true, quality, language, selectedSrtUri?.toString())
                         } else if (onIsMeteredNetwork()) {
+                            pendingMeteredAction = "start"
                             showMeteredDialog = true
                         } else {
                             onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
@@ -1928,7 +1970,7 @@ fun CreateScreen(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("create_render_stop_button"),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusErr),
                                 border = BorderStroke(1.dp, StatusErr.copy(alpha = 0.6f))
@@ -1947,7 +1989,7 @@ fun CreateScreen(
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("create_open_clips_button")
                             ) {
                                 Text("Open Your clips")

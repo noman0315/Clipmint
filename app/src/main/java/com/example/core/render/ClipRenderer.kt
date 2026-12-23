@@ -870,15 +870,22 @@ object ClipRenderer {
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                     ?: return@withContext Result.failure(IllegalStateException("Could not create MediaStore entry."))
-                resolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(clipFile).use { input -> input.copyTo(out, 64 * 1024) }
+                try {
+                    val out = resolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Could not open MediaStore output stream.")
+                    out.use { stream ->
+                        FileInputStream(clipFile).use { input -> input.copyTo(stream, 64 * 1024) }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.clear()
+                        values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    }
+                    Result.success(uri)
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    Result.failure(e)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    values.clear()
-                    values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                }
-                Result.success(uri)
             } catch (e: Exception) {
                 Result.failure(e)
             }

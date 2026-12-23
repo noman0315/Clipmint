@@ -465,6 +465,28 @@ class MainActivity : ComponentActivity() {
                                             onDelete = viewModel::deleteClip,
                                             onBack = { navController.popBackStack() }
                                         )
+                                    } else {
+                                        LaunchedEffect(Unit) {
+                                            navController.popBackStack()
+                                        }
+                                        Box(
+                                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                                            contentAlignment = androidx.compose.ui.Alignment.Center
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+                                            ) {
+                                                Text(
+                                                    text = "Clip unavailable",
+                                                    style = MaterialTheme.typography.titleMedium
+                                                )
+                                                androidx.compose.material3.TextButton(
+                                                    onClick = { navController.popBackStack() }
+                                                ) {
+                                                    Text("Go back")
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 composable(Routes.SETTINGS) {

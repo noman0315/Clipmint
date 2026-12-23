@@ -869,7 +869,10 @@ private fun ZoomSheetBody(
     onApply: (ClipEditOptions) -> Unit
 ) {
     val clipLen = (clip.endSeconds - clip.startSeconds).coerceAtLeast(2.0)
-    var pickSec by rememberSaveable { mutableFloatStateOf((clipLen * 0.35).toFloat().coerceIn(0f, clipLen.toFloat())) }
+    var pickSec by rememberSaveable(clip.id) {
+        mutableFloatStateOf((clipLen * 0.35).toFloat().coerceIn(0f, clipLen.toFloat()))
+    }
+    val safePickSec = pickSec.coerceIn(0f, clipLen.toFloat())
 
     SheetSwitchRow(
         title = "Auto punch-ins on emphasised lines",
@@ -882,19 +885,19 @@ private fun ZoomSheetBody(
     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
     Text(
-        text = "Add zoom at ${PromptParser.formatSeconds(pickSec.toDouble())} (lasts 2.2s)",
+        text = "Add zoom at ${PromptParser.formatSeconds(safePickSec.toDouble())} (lasts 2.2s)",
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.SemiBold
     )
     Slider(
-        value = pickSec,
+        value = safePickSec,
         onValueChange = { pickSec = it },
         valueRange = 0f..clipLen.toFloat(),
         modifier = Modifier.testTag("zoom_time_slider")
     )
     OutlinedButton(
         onClick = {
-            val rounded = ((pickSec * 2f).roundToInt() / 2.0).coerceIn(0.0, clipLen)
+            val rounded = ((safePickSec * 2f).roundToInt() / 2.0).coerceIn(0.0, clipLen)
             if (options.customZoomTimes.none { abs(it - rounded) < 0.8 }) {
                 onOptionsChange(options.copy(customZoomTimes = (options.customZoomTimes + rounded).sorted()))
             }
@@ -905,7 +908,7 @@ private fun ZoomSheetBody(
     ) {
         Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Add zoom at ${PromptParser.formatSeconds(pickSec.toDouble())}")
+        Text("Add zoom at ${PromptParser.formatSeconds(safePickSec.toDouble())}")
     }
 
     if (options.customZoomTimes.isNotEmpty()) {

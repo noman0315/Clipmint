@@ -193,7 +193,7 @@ fun FirstRunScreen(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
@@ -203,15 +203,24 @@ fun FirstRunScreen(
                                     "${selectedProvider.displayName} API key"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
                             )
                             TextButton(
                                 onClick = {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keyUrl))
-                                    )
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(selectedProvider.keyUrl))
+                                        )
+                                    }.onFailure {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "No browser found to open link.",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 },
-                                modifier = Modifier.testTag("first_run_get_key_button")
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("first_run_get_key_button")
                             ) {
                                 Text(stringResource(R.string.get_a_key))
                                 Spacer(Modifier.width(4.dp))

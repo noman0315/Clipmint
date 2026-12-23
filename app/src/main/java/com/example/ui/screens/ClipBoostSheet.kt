@@ -298,10 +298,14 @@ fun ClipBoostSheet(
                                     copy("${selectedPlatform.label} copy", pack.fullCopyText())
                                     val file = File(clip.filePath)
                                     if (file.exists()) {
-                                        val share = ClipRenderer.buildShareIntent(context, file, pack.fullCopyText())
-                                        context.startActivity(
-                                            Intent.createChooser(share, "Share to ${selectedPlatform.label}")
-                                        )
+                                        runCatching {
+                                            val share = ClipRenderer.buildShareIntent(context, file, pack.fullCopyText())
+                                            context.startActivity(
+                                                Intent.createChooser(share, "Share to ${selectedPlatform.label}")
+                                            )
+                                        }.onFailure {
+                                            Toast.makeText(context, "Could not share clip.", Toast.LENGTH_SHORT).show()
+                                        }
                                     } else {
                                         Toast.makeText(context, "Render the clip first to share video.", Toast.LENGTH_SHORT).show()
                                     }

@@ -520,8 +520,12 @@ fun ClipGridCard(
                         }
                         IconButton(
                             onClick = {
-                                val intent = ClipRenderer.buildShareIntent(context, file, clip.title)
-                                context.startActivity(Intent.createChooser(intent, "Share clip"))
+                                runCatching {
+                                    val intent = ClipRenderer.buildShareIntent(context, file, clip.title)
+                                    context.startActivity(Intent.createChooser(intent, "Share clip"))
+                                }.onFailure {
+                                    Toast.makeText(context, "Could not share clip.", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -558,13 +562,16 @@ private fun MiniScoreBar(label: String, value: Int, modifier: Modifier = Modifie
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = label,
                 fontSize = 9.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             Text(
                 text = "$value",

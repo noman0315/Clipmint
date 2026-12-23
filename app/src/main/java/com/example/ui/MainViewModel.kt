@@ -1598,10 +1598,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearTemporarySpace(onDone: (String) -> Unit) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
-            val before = clearSpaceEstimateBytes()
-            ctx.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-            ctx.getExternalFilesDir("sources")?.listFiles()?.forEach { it.deleteRecursively() }
-            val freedMb = (before / (1024.0 * 1024.0))
+            val freedMb = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val before = clearSpaceEstimateBytes()
+                ctx.cacheDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                ctx.getExternalFilesDir("sources")?.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                before / (1024.0 * 1024.0)
+            }
             onDone(String.format("Cleared %.1f MB of cached/source files.", freedMb))
         }
     }

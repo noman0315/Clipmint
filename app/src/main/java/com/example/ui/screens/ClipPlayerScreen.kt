@@ -375,12 +375,18 @@ fun ClipPlayerScreen(
                                 tint = Color.White
                             )
                         }
-                        Surface(shape = CircleShape, color = AccentRed) {
+                        Surface(
+                            shape = CircleShape,
+                            color = AccentRed,
+                            modifier = Modifier.weight(1f, fill = false)
+                        ) {
                             Text(
                                 text = "#${clip.rank} • ${HighlightRanker.gradeForScore(clip.finalScore)} (${clip.finalScore})",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
@@ -474,13 +480,16 @@ fun ClipPlayerScreen(
             }
             Surface(
                 shape = CircleShape,
-                color = AccentRed
+                color = AccentRed,
+                modifier = Modifier.weight(1f, fill = false)
             ) {
                 Text(
                     text = "#${clip.rank} • ${HighlightRanker.gradeForScore(clip.finalScore)} (${clip.finalScore})",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
@@ -608,7 +617,7 @@ private fun RailButton(
 ) {
     Column(
         modifier = Modifier
-            .widthIn(min = 60.dp)
+            .widthIn(min = 56.dp, max = 72.dp)
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .minimumInteractiveComponentSize()
@@ -640,7 +649,9 @@ private fun RailButton(
             fontSize = 10.sp,
             fontWeight = FontWeight.Medium,
             color = Color.White,
-            maxLines = 1
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -278,7 +278,7 @@ fun SelfTestScreen(
                         enabled = whisperTestResult !is WhisperTestResult.Testing,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("test_whisper_button")
                     ) {
                         Text(
@@ -408,7 +408,7 @@ fun SelfTestScreen(
                         enabled = !sampleDownloading,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("self_test_download_sample_video_button")
                     ) {
                         if (sampleDownloading) {

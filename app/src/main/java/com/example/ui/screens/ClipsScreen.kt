@@ -506,7 +506,8 @@ fun ClipsScreen(
                             onClick = {
                                 searchQuery = ""
                                 dateFilter = ClipDateFilter.ANY_TIME
-                            }
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text("Reset filters")
                         }

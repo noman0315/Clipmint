@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -711,7 +712,7 @@ fun SettingsScreen(
                         }
                     },
                     enabled = newProfileName.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_add_profile_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_add_profile_button")
                 ) {
                     Text("Save channel profile")
                 }
@@ -734,7 +735,7 @@ fun SettingsScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("settings_clear_space_button")
                 ) {
                     Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
