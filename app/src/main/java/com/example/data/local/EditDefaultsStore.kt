@@ -30,7 +30,8 @@ data class CreateEditDefaults(
     val addSfx: Boolean = false,
     val reactionOnBigMoment: Boolean = false,
     val reactionEmoji: String = "🔥",
-    val replayOpener: Boolean = true
+    val replayOpener: Boolean = true,
+    val voiceBoostLevel: String = "off" // "off", "little", "lot"
 ) {
     fun toClipEditOptions(
         aspectRatio: String,
@@ -79,7 +80,8 @@ data class CreateEditDefaults(
             useCustomSfxAuto = addSfx,
             reactionOnBigMoment = reactionOnBigMoment,
             reactionEmoji = if (reactionOnBigMoment) reactionEmoji.ifBlank { "🔥" } else "",
-            replayOpener = replayOpener
+            replayOpener = replayOpener,
+            voiceBoostLevel = voiceBoostLevel.lowercase().ifBlank { "off" }
         )
     }
 }
@@ -111,7 +113,8 @@ object EditDefaultsStore {
             addSfx = p.getBoolean("addSfx", false),
             reactionOnBigMoment = p.getBoolean("reactionOnBigMoment", false),
             reactionEmoji = p.getString("reactionEmoji", "🔥") ?: "🔥",
-            replayOpener = p.getBoolean("replayOpener", true)
+            replayOpener = p.getBoolean("replayOpener", true),
+            voiceBoostLevel = p.getString("voiceBoostLevel", "off") ?: "off"
         )
     }
 
@@ -140,6 +143,7 @@ object EditDefaultsStore {
             .putBoolean("reactionOnBigMoment", defaults.reactionOnBigMoment)
             .putString("reactionEmoji", defaults.reactionEmoji)
             .putBoolean("replayOpener", defaults.replayOpener)
+            .putString("voiceBoostLevel", defaults.voiceBoostLevel)
             .apply()
     }
 }

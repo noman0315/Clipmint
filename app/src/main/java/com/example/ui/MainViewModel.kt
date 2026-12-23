@@ -367,7 +367,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             aspectRatio = aspectRatio,
                             logoCorner = baseDefaults.logoCorner.ifBlank { defaultCorner },
                             isStreamContent = isStream,
-                            bRollPath = if (isStream) null else baseDefaults.bRollPath
+                            bRollPath = if (isStream) null else baseDefaults.bRollPath,
+                            languageCode = language.code
                         )
 
                         // Auto-fetch real stock B-roll only when ON, not a stream video, and a Pexels/Pixabay key exists
@@ -412,7 +413,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 words = clipWords,
                                 layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
                                 encoderMode = settings.value.videoEncoder,
-                                editOptions = opts
+                                editOptions = opts,
+                                languageCode = opts.languageCode
                             ),
                             selfTest = selfTestReport.value
                         ) { pct, msg ->
@@ -467,6 +469,236 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (t: Throwable) {
                 _renderingClipId.value = null
                 _rankingInProgress.value = false
+                val msg = "Unexpected error (${t.javaClass.simpleName}): ${t.message ?: "unknown"}"
+                _rankingStatus.value = msg
+                _renderMessage.value = msg
+                com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint failed", msg)
+            }
+        }
+    }
+
+    /**
+     * Captions-only pipeline: downloads/imports source, extracts audio & transcribes (or uses
+     * attached .SRT/.VTT without Whisper), skips HighlightRanker and all cutting/extras, and
+     * burns captions onto the entire video as a single clip in Your Clips.
+     */
+    fun burnCaptionsOnlyEndToEnd(
+        sourceInput: String,
+        isLocalUri: Boolean,
+        quality: VideoQuality,
+        language: SpokenLanguage,
+        aspectRatio: String,
+        defaultEditOptions: com.example.data.model.ClipEditOptions? = null,
+        customSrtUri: String? = null,
+        onComplete: () -> Unit = {}
+    ) {
+        if (_rankingInProgress.value || _renderingClipId.value != null || pipelineJob?.isActive == true) return
+        pipelineStopped = false
+        pipelineJob = viewModelScope.launch {
+            val appCtx = getApplication<android.app.Application>()
+            try {
+                _rankingStatus.value = if (!customSrtUri.isNullOrBlank()) {
+                    "Step 1/2: Fetching video & reading .SRT..."
+                } else {
+                    "Step 1/2: Fetching & transcribing whole video..."
+                }
+                val runId = app.database.clipRunDao().upsertRun(
+                    ClipRunEntity(
+                        title = if (isLocalUri) "Local video (captions only)" else "Captions only video",
+                        sourceUri = sourceInput,
+                        sourceIsUrl = !isLocalUri,
+                        status = "queued",
+                        progressPercent = 0,
+                        stageMessage = "Starting captions only...",
+                        profileId = settings.value.activeProfileId
+                    )
+                )
+                Phase2PipelineRunner.run(
+                    context = appCtx,
+                    runDao = app.database.clipRunDao(),
+                    runId = runId,
+                    sourceInput = sourceInput,
+                    isLocalUri = isLocalUri,
+                    quality = quality,
+                    language = language,
+                    settings = settings.value,
+                    isStopped = { pipelineStopped },
+                    customSrtUri = customSrtUri,
+                    keepForegroundAlive = true,
+                    onUiUpdate = { ui -> _pipelineState.value = ui }
+                )
+
+                val doneUi = _pipelineState.value
+                if (pipelineStopped || doneUi.stage != "done" || doneUi.transcriptPath == null) {
+                    _rankingStatus.value = doneUi.errorMessage ?: "Pipeline stopped before burning captions."
+                    com.example.core.media.PipelineForegroundService.stop(appCtx)
+                    return@launch
+                }
+
+                com.example.core.media.PipelineForegroundService.start(
+                    appCtx,
+                    "ClipMint • Captions only",
+                    "Burning captions onto full video..."
+                )
+
+                val transcript = try {
+                    TranscriptJsonCodec.fromJson(File(doneUi.transcriptPath).readText())
+                } catch (t: Throwable) {
+                    val msg = "Failed to read transcript: ${t.message}"
+                    _rankingStatus.value = msg
+                    _renderMessage.value = msg
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint failed", msg)
+                    return@launch
+                }
+
+                val runDir = Phase2PipelineRunner.getRunDir(appCtx, runId)
+                val sourceFile = runDir.listFiles()?.firstOrNull {
+                    it.isFile && it.name.startsWith("source.") &&
+                        it.extension.lowercase() in setOf("mp4", "mkv", "webm", "mov")
+                }
+                if (sourceFile == null) {
+                    val msg = "Source video file missing for captions-only render."
+                    _rankingStatus.value = msg
+                    _renderMessage.value = msg
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint failed", msg)
+                    return@launch
+                }
+
+                val probedDuration = com.example.core.media.AudioProcessor.getMediaDurationSeconds(sourceFile)
+                val fallbackDuration = transcript.words.maxOfOrNull { it.end }
+                    ?: transcript.segments.maxOfOrNull { it.end }
+                    ?: 0.0
+                val fullDuration = if (probedDuration > 0.0) probedDuration else fallbackDuration
+                if (fullDuration <= 0.0) {
+                    val msg = "Could not determine video duration."
+                    _rankingStatus.value = msg
+                    _renderMessage.value = msg
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint failed", msg)
+                    return@launch
+                }
+
+                val clipTitle = doneUi.title.ifBlank { "Captioned Video" }
+                val baseEntity = ClipEntity(
+                    runId = runId,
+                    rank = 1,
+                    title = clipTitle,
+                    filePath = "",
+                    startSeconds = 0.0,
+                    endSeconds = fullDuration,
+                    finalScore = 100,
+                    hookScore = 0,
+                    momentScore = 0,
+                    lookScore = 0,
+                    energyScore = 0,
+                    paceScore = 0,
+                    reason = "Full video captions only (no ranking or cutting).",
+                    layout = "center"
+                )
+                val clipId = app.database.clipDao().upsertClip(baseEntity)
+                val clip = baseEntity.copy(id = clipId)
+                _renderingClipId.value = clip.id
+                _rankingStatus.value = "Step 2/2: Burning captions onto full video ($aspectRatio)..."
+
+                val baseDefaults = defaultEditOptions ?: com.example.data.local.EditDefaultsStore.load(appCtx)
+                    .toClipEditOptions(
+                        aspectRatio = aspectRatio,
+                        isStreamContent = false,
+                        hasStockKeys = false,
+                        resolvedLogoPath = com.example.core.render.MediaLibraryManager.listLogos(appCtx).firstOrNull()?.absolutePath
+                    )
+                val captionOnlyOpts = baseDefaults.copy(
+                    trimStartSeconds = null,
+                    trimEndSeconds = null,
+                    cutPauses = false,
+                    cutFillers = false,
+                    punchIns = false,
+                    replayOpener = false,
+                    showHookLine = false,
+                    showPersistentTitle = false,
+                    customTextOverlay = "",
+                    autoBRoll = false,
+                    bRollPath = null,
+                    reactionOnBigMoment = false,
+                    reactionEmoji = "",
+                    reactionImagePath = null,
+                    addSfx = false,
+                    useCustomSfxAuto = false,
+                    musicLevel = "off",
+                    musicVolume = 0f,
+                    musicPath = null,
+                    layoutMode = if (baseDefaults.layoutMode == "stacked") "center" else baseDefaults.layoutMode,
+                    aspectRatio = aspectRatio,
+                    languageCode = language.code,
+                    captionPreset = if (baseDefaults.captionPreset.equals("off", ignoreCase = true)) {
+                        "bold"
+                    } else {
+                        baseDefaults.captionPreset
+                    }
+                )
+                val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
+                com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, captionOnlyOpts)
+
+                val renderRes = ClipRenderer.renderClip(
+                    context = appCtx,
+                    request = RenderRequest(
+                        clipId = clip.id,
+                        rank = clip.rank,
+                        title = clip.title,
+                        sourceVideo = sourceFile,
+                        outputDir = clipsOutDir,
+                        startSeconds = 0.0,
+                        endSeconds = fullDuration,
+                        aspectRatio = captionOnlyOpts.aspectRatio,
+                        captionPreset = captionOnlyOpts.captionPreset,
+                        captionSize = captionOnlyOpts.captionSize,
+                        captionPlacement = captionOnlyOpts.captionPlacement,
+                        words = transcript.words,
+                        layoutMode = captionOnlyOpts.layoutMode,
+                        encoderMode = settings.value.videoEncoder,
+                        editOptions = captionOnlyOpts,
+                        languageCode = language.code
+                    ),
+                    selfTest = selfTestReport.value
+                ) { pct, msg ->
+                    _renderMessage.value = "Captions only: $msg ($pct%)"
+                    com.example.core.media.PipelineForegroundService.update(
+                        appCtx,
+                        "ClipMint • Captions only",
+                        msg,
+                        pct
+                    )
+                }
+
+                renderRes.onSuccess { outcome ->
+                    com.example.core.render.ClipThumbnailLoader.evictForClip(appCtx, clip.id)
+                    app.database.clipDao().upsertClip(
+                        clip.copy(
+                            filePath = outcome.outputFile.absolutePath,
+                            layout = outcome.layoutUsed
+                        )
+                    )
+                    val summary = if (outcome.fallbackWarning != null) {
+                        "Done with warning: ${outcome.fallbackWarning}"
+                    } else {
+                        "Done! Full captioned video ready in Your Clips."
+                    }
+                    _rankingStatus.value = summary
+                    _renderMessage.value = summary
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint ready", summary)
+                }.onFailure { err ->
+                    val msg = "Captions-only render failed: ${err.message ?: "unknown"}"
+                    _rankingStatus.value = msg
+                    _renderMessage.value = msg
+                    com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint failed", msg)
+                }
+                _renderingClipId.value = null
+                onComplete()
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                _renderingClipId.value = null
+                com.example.core.media.PipelineForegroundService.stop(appCtx)
+                throw ce
+            } catch (t: Throwable) {
+                _renderingClipId.value = null
                 val msg = "Unexpected error (${t.javaClass.simpleName}): ${t.message ?: "unknown"}"
                 _rankingStatus.value = msg
                 _renderMessage.value = msg
@@ -545,7 +777,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             words = words,
                             layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
                             encoderMode = settings.value.videoEncoder,
-                            editOptions = opts
+                            editOptions = opts,
+                            languageCode = opts.languageCode
                         ),
                         selfTest = selfTestReport.value
                     ) { pct, msg ->
@@ -1015,7 +1248,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         words = words,
                         layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
                         encoderMode = settings.value.videoEncoder,
-                        editOptions = opts
+                        editOptions = opts,
+                        languageCode = opts.languageCode
                     ),
                     selfTest = selfTestReport.value
                 ) { pct, msg ->

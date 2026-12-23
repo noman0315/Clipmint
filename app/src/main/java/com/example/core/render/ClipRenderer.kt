@@ -41,7 +41,8 @@ data class RenderRequest(
     val words: List<TranscriptWord> = emptyList(),
     val layoutMode: String = "auto",
     val encoderMode: VideoEncoderMode = VideoEncoderMode.AUTO,
-    val editOptions: ClipEditOptions = ClipEditOptions()
+    val editOptions: ClipEditOptions = ClipEditOptions(),
+    val languageCode: String = ""
 )
 
 data class RenderOutcome(
@@ -63,6 +64,16 @@ object ClipRenderer {
             "16:9" -> ((base * 16) / 9).let { if (it % 2 == 0) it else it + 1 } to base
             else -> base to ((base * 16) / 9).let { if (it % 2 == 0) it else it + 1 }
         }
+    }
+
+    /**
+     * Built-in FFmpeg speech boost filter chain ("Voices louder than the game")
+     * using universally supported libavfilter core filters.
+     */
+    fun voiceBoostFilterForLevel(level: String): String? = when (level.trim().lowercase()) {
+        "little" -> "highpass=f=100,equalizer=f=2200:t=q:w=1.2:g=3,acompressor=threshold=-20dB:ratio=2.5:attack=10:release=180:makeup=3dB,alimiter=limit=0.95"
+        "lot" -> "highpass=f=130,lowpass=f=8500,equalizer=f=2000:t=q:w=1.0:g=6,acompressor=threshold=-24dB:ratio=4:attack=5:release=140:makeup=6dB,alimiter=limit=0.95"
+        else -> null
     }
 
     suspend fun renderClip(
@@ -215,11 +226,13 @@ object ClipRenderer {
                 opts.persistentTitle.ifBlank { request.persistentTitle.orEmpty() }.ifBlank { request.title.take(90) }
             } else null
 
+            val voiceBoostFilter = if (sourceHasAudio) voiceBoostFilterForLevel(opts.voiceBoostLevel) else null
             val resolvedCustomText = opts.customTextOverlay.trim().take(100).takeIf { it.isNotBlank() }
             val logoFile = opts.logoPath?.let { File(it) }?.takeIf { it.exists() }
 
             val appliedExtras = buildList {
                 if (opts.removeAudio) add("Muted")
+                if (voiceBoostFilter != null) add("Voice boost (${opts.voiceBoostLevel})")
                 if (cutsActive) add(if (opts.cutFillers) "Pause/filler cut" else "Pause cut")
                 if (punchInWindows.isNotEmpty()) add("Punch-ins")
                 if (useReplayOpener) add("Loudest opener")
@@ -267,7 +280,8 @@ object ClipRenderer {
                     reactionStartSec = bigMomentStartSec,
                     reactionDurationSec = reactionDurationSec,
                     timeOffsetSec = openerOffsetSec,
-                    keptSegments = if (cutsActive) keptSegments else null
+                    keptSegments = if (cutsActive) keptSegments else null,
+                    languageCode = opts.languageCode.ifBlank { request.languageCode }.takeIf { it.isNotBlank() }
                 )
                 File(request.outputDir, "clip_${request.clipId}.ass").apply { writeText(assContent) }
             } else null
@@ -324,13 +338,14 @@ object ClipRenderer {
                         punchInWindows = punchInWindows,
                         sfxCues = sfxCues
                     )
+                    val renderTimeoutSec = maxOf(180L, (effectiveDuration * 3.5).toLong()).coerceAtMost(900L)
                     onProgress(15, "Rendering with edits (${appliedExtras.joinToString(", ")})...")
                     val enhRes = MediaEngineManager.runFfmpeg(
                         context = context,
                         args = enhancedArgs,
                         processId = "render_${request.clipId}_enh",
                         totalDurationSeconds = effectiveDuration + openerOffsetSec,
-                        timeoutSeconds = 180L
+                        timeoutSeconds = renderTimeoutSec
                     ) { pct, _ ->
                         onProgress(15 + (pct * 0.85).toInt(), "Rendering ($pct%)...")
                     }
@@ -366,15 +381,17 @@ object ClipRenderer {
                     assFile = if (burnAssThisTry) assFile else null,
                     fontsDir = fontsDir,
                     encoder = encoder,
-                    stripAudio = opts.removeAudio
+                    stripAudio = opts.removeAudio,
+                    voiceBoostFilter = voiceBoostFilter
                 )
+                val coreTimeoutSec = maxOf(180L, (rawDuration * 3.5).toLong()).coerceAtMost(900L)
                 onProgress(15, "Rendering clip ($effAspect, ${layoutPlan.layoutMode}, $encoder)...")
                 val res = MediaEngineManager.runFfmpeg(
                     context = context,
                     args = coreArgs,
                     processId = "render_${request.clipId}",
                     totalDurationSeconds = rawDuration,
-                    timeoutSeconds = 150L
+                    timeoutSeconds = coreTimeoutSec
                 ) { pct, _ ->
                     onProgress(15 + (pct * 0.85).toInt(), "Rendering ($pct%)...")
                 }
@@ -650,7 +667,13 @@ object ClipRenderer {
         } else {
             val mixInputs = mutableListOf<String>()
             val baseNormLabel = "abase_norm"
-            filters.add("[$aLabel]aformat=sample_rates=44100:channel_layouts=stereo[$baseNormLabel]")
+            val speechFilter = voiceBoostFilterForLevel(opts.voiceBoostLevel)
+            val normChain = if (speechFilter != null) {
+                "aformat=sample_rates=44100:channel_layouts=stereo,$speechFilter"
+            } else {
+                "aformat=sample_rates=44100:channel_layouts=stereo"
+            }
+            filters.add("[$aLabel]$normChain[$baseNormLabel]")
             mixInputs.add("[$baseNormLabel]")
 
             if (musicIdx >= 0) {
@@ -714,7 +737,8 @@ object ClipRenderer {
         assFile: File?,
         fontsDir: File,
         encoder: String,
-        stripAudio: Boolean = false
+        stripAudio: Boolean = false,
+        voiceBoostFilter: String? = null
     ): List<String> {
         val vfChain = mutableListOf<String>()
 
@@ -766,6 +790,9 @@ object ClipRenderer {
             if (stripAudio) {
                 add("-an")
             } else {
+                if (!voiceBoostFilter.isNullOrBlank()) {
+                    addAll(listOf("-af", voiceBoostFilter))
+                }
                 addAll(listOf("-c:a", "aac", "-b:a", "128k"))
             }
             addAll(listOf("-movflags", "+faststart"))

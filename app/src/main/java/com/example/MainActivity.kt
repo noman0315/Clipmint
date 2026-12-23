@@ -292,6 +292,17 @@ class MainActivity : ComponentActivity() {
                                             ) {
                                                 // Stay on Create tab so live auto-render progress & summary remain visible here.
                                             }
+                                        },
+                                        onBurnCaptionsOnly = { src, isLocal, quality, lang, ratio, defaultLook, srtUri ->
+                                            viewModel.burnCaptionsOnlyEndToEnd(
+                                                sourceInput = src,
+                                                isLocalUri = isLocal,
+                                                quality = quality,
+                                                language = lang,
+                                                aspectRatio = ratio,
+                                                defaultEditOptions = defaultLook,
+                                                customSrtUri = srtUri
+                                            )
                                         }
                                     )
                                 }

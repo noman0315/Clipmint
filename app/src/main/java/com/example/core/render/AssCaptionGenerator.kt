@@ -103,7 +103,8 @@ object AssCaptionGenerator {
         reactionStartSec: Double = 0.0,
         reactionDurationSec: Double? = null,
         timeOffsetSec: Double = 0.0,
-        keptSegments: List<TimeWindow>? = null
+        keptSegments: List<TimeWindow>? = null,
+        languageCode: String? = null
     ): String {
         val preset = PRESETS[presetId.lowercase()] ?: PRESETS.getValue("bold")
         val sizeKey = sizeId.lowercase()
@@ -119,7 +120,22 @@ object AssCaptionGenerator {
         val edgeColor = rgbToAssColor(preset.edgeHex)
         val backColor = if (preset.opaqueBox) "&H80000000" else "&H00000000"
         val borderStyle = if (preset.opaqueBox) 3 else 1
-        val fontName = fontNameOverride?.takeIf { it.isNotBlank() } ?: preset.fontName
+
+        val normalizedLang = languageCode?.trim()?.lowercase().orEmpty()
+        val isRtl = normalizedLang in setOf("ur", "ar", "fa") ||
+            containsRtlArabicScript(hookLine.orEmpty()) ||
+            containsRtlArabicScript(persistentTitle.orEmpty()) ||
+            containsRtlArabicScript(customTextOverlay.orEmpty()) ||
+            words.any { containsRtlArabicScript(it.word) }
+
+        val fontName = if (isRtl) {
+            "Noto Naskh Arabic"
+        } else {
+            fontNameOverride?.takeIf { it.isNotBlank() } ?: preset.fontName
+        }
+        val styleSpacing = if (isRtl) 0 else preset.spacing
+        val shouldUpperCase = preset.upperCase && !isRtl
+        val allowPopEffect = preset.popEffect && !isRtl
 
         val clampedPlacement = placementFraction.takeIf { it.isFinite() }?.coerceIn(0.10, 0.90) ?: 0.84
         val posX = width / 2
@@ -148,7 +164,7 @@ object AssCaptionGenerator {
         sb.appendLine()
         sb.appendLine("[V4+ Styles]")
         sb.appendLine("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding")
-        sb.appendLine("Style: Default,$fontName,$fontSize,$primaryColor,$activeColor,$edgeColor,$backColor,-1,0,0,0,100,100,${preset.spacing},0,$borderStyle,$outlineStr,$shadowStr,5,40,40,0,1")
+        sb.appendLine("Style: Default,$fontName,$fontSize,$primaryColor,$activeColor,$edgeColor,$backColor,-1,0,0,0,100,100,$styleSpacing,0,$borderStyle,$outlineStr,$shadowStr,5,40,40,0,1")
         sb.appendLine("Style: Title,$fontName,$titleSize,&H00FFFFFF,&H00FFE14D,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,6,0,8,50,50,${(height * 0.06).roundToInt()},1")
         sb.appendLine("Style: CustomText,$fontName,${(titleSize * 0.92).roundToInt().coerceAtLeast(22)},&H00FFE14D,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0,0,3,5,0,8,50,50,${(height * 0.14).roundToInt()},1")
         sb.appendLine("Style: Reaction,$fontName,$reactionSize,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,2,7,48,48,${(height * 0.06).roundToInt()},1")
@@ -162,19 +178,19 @@ object AssCaptionGenerator {
         val hookText = hookLine?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
         if (titleText != null) {
             sb.appendLine(
-                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(totalTimelineDuration)},Title,,0,0,0,,${escapeAss(titleText)}"
+                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(totalTimelineDuration)},Title,,0,0,0,,${formatDirectionalText(escapeAss(titleText), isRtl)}"
             )
         } else if (hookText != null) {
             val hookEnd = minOf(2.6, totalTimelineDuration)
             sb.appendLine(
-                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(hookEnd)},Title,,0,0,0,,${escapeAss(hookText)}"
+                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(hookEnd)},Title,,0,0,0,,${formatDirectionalText(escapeAss(hookText), isRtl)}"
             )
         }
 
         val customText = customTextOverlay?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
         if (customText != null) {
             sb.appendLine(
-                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(totalTimelineDuration)},CustomText,,0,0,0,,${escapeAss(customText)}"
+                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(totalTimelineDuration)},CustomText,,0,0,0,,${formatDirectionalText(escapeAss(customText), isRtl)}"
             )
         }
 
@@ -220,7 +236,11 @@ object AssCaptionGenerator {
             val mappedStart = remapTime(relStart.coerceIn(0.0, clipDurationSeconds)) ?: return@mapNotNull null
             val mappedEnd = remapTime(relEnd.coerceIn(relStart.coerceIn(0.0, clipDurationSeconds) + 0.05, clipDurationSeconds))
                 ?: (mappedStart + 0.25).coerceAtMost(effectiveDuration)
-            val baseText = if (preset.upperCase) rawToken.uppercase() else rawToken
+            val baseText = if (shouldUpperCase && !containsRtlArabicScript(rawToken)) {
+                rawToken.uppercase()
+            } else {
+                rawToken
+            }
             val emoji = if (emojiEnabled) AutoEditPlanner.emojiForWord(rawToken) else null
             val finalWord = if (emoji != null) "$baseText $emoji" else baseText
 
@@ -252,11 +272,12 @@ object AssCaptionGenerator {
 
                 val lineText = buildString {
                     append(posTag)
+                    if (isRtl) append("\u202B\u200F")
                     group.forEachIndexed { idx, w ->
                         if (idx > 0) append(" ")
                         val escaped = escapeAss(w.word)
                         if (idx == activeIdx) {
-                            if (preset.popEffect) {
+                            if (allowPopEffect) {
                                 append("{\\fscx114\\fscy114\\c$activeColor&}$escaped{\\fscx100\\fscy100\\c$primaryColor&}")
                             } else {
                                 append("{\\c$activeColor&}$escaped{\\c$primaryColor&}")
@@ -265,6 +286,7 @@ object AssCaptionGenerator {
                             append(escaped)
                         }
                     }
+                    if (isRtl) append("\u202C")
                 }
                 sb.appendLine(
                     "Dialogue: 0,${formatAssTime(activeWord.start + timeOffsetSec)},${formatAssTime(endT + timeOffsetSec)},Default,,0,0,0,,$lineText"
@@ -272,6 +294,20 @@ object AssCaptionGenerator {
             }
         }
         return sb.toString()
+    }
+
+    fun containsRtlArabicScript(text: String): Boolean {
+        return text.any { ch ->
+            ch in '\u0600'..'\u06FF' ||
+                ch in '\u0750'..'\u077F' ||
+                ch in '\u08A0'..'\u08FF' ||
+                ch in '\uFB50'..'\uFDFF' ||
+                ch in '\uFE70'..'\uFEFF'
+        }
+    }
+
+    private fun formatDirectionalText(text: String, isRtl: Boolean): String {
+        return if (isRtl || containsRtlArabicScript(text)) "\u202B\u200F$text\u202C" else text
     }
 
     private fun groupWords(

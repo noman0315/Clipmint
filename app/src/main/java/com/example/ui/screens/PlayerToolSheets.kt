@@ -1077,6 +1077,20 @@ private fun ReactSheetBody(
         onCheckedChange = { onOptionsChange(options.copy(addSfx = it, useCustomSfxAuto = it)) }
     )
 
+    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+    Text("Voices louder than the game", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("off" to "Off", "little" to "A little", "lot" to "A lot").forEach { (id, lbl) ->
+            ClipMintPillChip(
+                selected = options.voiceBoostLevel.equals(id, true),
+                onClick = { onOptionsChange(options.copy(voiceBoostLevel = id)) },
+                label = { Text(lbl) },
+                modifier = Modifier.testTag("react_voice_boost_$id")
+            )
+        }
+    }
+
     if (!options.isStreamContent && options.layoutMode != "stacked") {
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         Text("Stock B-roll cutaway", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)

@@ -160,7 +160,16 @@ fun CreateScreen(
         defaultClipCount: Int?,
         defaultEditOptions: ClipEditOptions,
         customSrtUri: String?
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> }
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onBurnCaptionsOnly: (
+        sourceInput: String,
+        isLocalUri: Boolean,
+        quality: VideoQuality,
+        language: SpokenLanguage,
+        aspectRatio: String,
+        defaultEditOptions: ClipEditOptions,
+        customSrtUri: String?
+    ) -> Unit = { _, _, _, _, _, _, _ -> }
 ) {
     var urlInput by remember { mutableStateOf("") }
     var selectedLocalUri by remember { mutableStateOf<Uri?>(null) }
@@ -173,6 +182,7 @@ fun CreateScreen(
     var cookiesStatusMsg by remember { mutableStateOf<String?>(null) }
     var replacementKey by remember { mutableStateOf("") }
     var promptText by remember { mutableStateOf("") }
+    var captionsOnly by remember { mutableStateOf(false) }
     var selectedKind by remember { mutableStateOf<String?>(null) }
     var selectedAspectRatio by remember { mutableStateOf("auto") }
     var selectedClipCount by remember { mutableStateOf<Int?>(null) }
@@ -955,6 +965,14 @@ fun CreateScreen(
             ) {
                 NumberedSectionHeader(number = 2, title = "What to make")
 
+                CreateEditToggleRow(
+                    title = "Captions only (whole video)",
+                    subtitle = "Burn captions on the entire video — no ranking and no cutting",
+                    checked = captionsOnly,
+                    testTag = "create_toggle_captions_only",
+                    onCheckedChange = { captionsOnly = it }
+                )
+
                 // Example prompt chips at the top
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -1117,11 +1135,19 @@ fun CreateScreen(
                 }
 
                 // Clip count
-                Text("Clip count", style = MaterialTheme.typography.titleSmall)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                if (captionsOnly) {
+                    Text(
+                        text = "Captions-only mode keeps the whole video intact as 1 output.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("create_captions_only_count_note")
+                    )
+                } else {
+                    Text("Clip count", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                     ClipMintPillChip(
                         selected = !useOtherClipCount && selectedClipCount == null,
                         onClick = {
@@ -1148,36 +1174,37 @@ fun CreateScreen(
                         label = { Text("Other") },
                         modifier = Modifier.testTag("create_clips_count_other")
                     )
-                }
-                if (useOtherClipCount) {
-                    OutlinedTextField(
-                        value = otherClipCountText,
-                        onValueChange = { raw ->
-                            val digits = raw.filter { it.isDigit() }.take(3)
-                            otherClipCountText = digits
-                        },
-                        label = { Text("Number of clips (1 to 100)") },
-                        singleLine = true,
-                        isError = otherClipCountText.toIntOrNull()?.let { it !in 1..100 } ?: true,
-                        supportingText = {
-                            val parsed = otherClipCountText.toIntOrNull()
-                            if (parsed == null || parsed !in 1..100) {
-                                Text("Enter a number from 1 to 100.")
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = ClipMintInputShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_clips_count_other_input")
-                    )
-                }
-                if (promptCountWins) {
-                    Text(
-                        text = "Your prompt asks for ${promptParsed.numClips} clip(s), which overrides the chip selection.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary
-                    )
+                    }
+                    if (useOtherClipCount) {
+                        OutlinedTextField(
+                            value = otherClipCountText,
+                            onValueChange = { raw ->
+                                val digits = raw.filter { it.isDigit() }.take(3)
+                                otherClipCountText = digits
+                            },
+                            label = { Text("Number of clips (1 to 100)") },
+                            singleLine = true,
+                            isError = otherClipCountText.toIntOrNull()?.let { it !in 1..100 } ?: true,
+                            supportingText = {
+                                val parsed = otherClipCountText.toIntOrNull()
+                                if (parsed == null || parsed !in 1..100) {
+                                    Text("Enter a number from 1 to 100.")
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = ClipMintInputShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("create_clips_count_other_input")
+                        )
+                    }
+                    if (promptCountWins) {
+                        Text(
+                            text = "Your prompt asks for ${promptParsed.numClips} clip(s), which overrides the chip selection.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
                 }
             }
         }
@@ -1543,6 +1570,31 @@ fun CreateScreen(
                     testTag = "create_toggle_loudest_opener",
                     onCheckedChange = { updateEdit(editDefaults.copy(replayOpener = it)) }
                 )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                // 12. Voices louder than the game (FFmpeg speech boost)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Voices louder than the game", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Boosts spoken dialogue over background music and game audio",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("off" to "Off", "little" to "A little", "lot" to "A lot").forEach { (id, lbl) ->
+                            ClipMintPillChip(
+                                selected = editDefaults.voiceBoostLevel.equals(id, ignoreCase = true),
+                                onClick = { updateEdit(editDefaults.copy(voiceBoostLevel = id)) },
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("create_voice_boost_$id")
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1551,7 +1603,7 @@ fun CreateScreen(
             isStreamContent = isStreamSelected,
             hasStockKeys = hasStockKeys,
             resolvedLogoPath = resolvedLogoPath
-        )
+        ).copy(languageCode = language.code)
 
         // LIVE PREVIEW CARD
         CreatePreviewCard(
@@ -1563,7 +1615,9 @@ fun CreateScreen(
             editDefaults = editDefaults,
             quality = quality,
             resolvedLogoPath = resolvedLogoPath,
-            hasStockKeys = hasStockKeys
+            hasStockKeys = hasStockKeys,
+            languageCode = language.code,
+            captionsOnly = captionsOnly
         )
 
         // 3. RENDER CARD (Quality, spoken language, main red button)
@@ -1630,7 +1684,31 @@ fun CreateScreen(
                 Button(
                     onClick = {
                         val local = selectedLocalUri
-                        if (local != null) {
+                        if (captionsOnly) {
+                            if (local != null) {
+                                onBurnCaptionsOnly(
+                                    local.toString(),
+                                    true,
+                                    quality,
+                                    language,
+                                    effectiveAspectRatio,
+                                    currentDefaultLook,
+                                    selectedSrtUri?.toString()
+                                )
+                            } else if (onIsMeteredNetwork()) {
+                                showMeteredDialog = true
+                            } else {
+                                onBurnCaptionsOnly(
+                                    urlInput.trim(),
+                                    false,
+                                    quality,
+                                    language,
+                                    effectiveAspectRatio,
+                                    currentDefaultLook,
+                                    selectedSrtUri?.toString()
+                                )
+                            }
+                        } else if (local != null) {
                             onGenerateShorts(
                                 local.toString(),
                                 true,
@@ -1690,6 +1768,9 @@ fun CreateScreen(
                     }
                     Text(
                         text = when {
+                            captionsOnly && isRendering -> "Burning captions..."
+                            captionsOnly && pipeline.isActive -> "Preparing captions..."
+                            captionsOnly -> "Burn captions (whole video)"
                             isRendering -> "Rendering Shorts..."
                             pipeline.isActive || rankingInProgress -> "Generating Shorts..."
                             else -> "Generate Shorts ($countLabel • $effectiveAspectRatio)"

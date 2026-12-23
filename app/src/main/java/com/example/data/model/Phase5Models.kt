@@ -42,6 +42,8 @@ data class ClipEditOptions(
     val musicLevel: String = "off", // "off", "low", "medium", "high"
     val musicVolume: Float = 0f,
     val duckMusic: Boolean = true,
+    val voiceBoostLevel: String = "off", // "off", "little", "lot"
+    val languageCode: String = "",
     val reactionOnBigMoment: Boolean = false,
     val reactionEmoji: String = "",
     val reactionImagePath: String? = null,
@@ -88,6 +90,8 @@ data class ClipEditOptions(
         obj.put("musicLevel", musicLevel)
         obj.put("musicVolume", musicVolume.toDouble())
         obj.put("duckMusic", duckMusic)
+        obj.put("voiceBoostLevel", voiceBoostLevel)
+        obj.put("languageCode", languageCode)
         obj.put("reactionOnBigMoment", reactionOnBigMoment)
         obj.put("reactionEmoji", reactionEmoji)
         if (!reactionImagePath.isNullOrBlank()) obj.put("reactionImagePath", reactionImagePath)
@@ -160,6 +164,8 @@ data class ClipEditOptions(
                 musicLevel = obj.optString("musicLevel", "off"),
                 musicVolume = safeOptDouble("musicVolume", 0.0).toFloat().coerceIn(0f, 1f),
                 duckMusic = obj.optBoolean("duckMusic", true),
+                voiceBoostLevel = obj.optString("voiceBoostLevel", "off"),
+                languageCode = obj.optString("languageCode", ""),
                 reactionOnBigMoment = obj.optBoolean("reactionOnBigMoment", false),
                 reactionEmoji = obj.optString("reactionEmoji", ""),
                 reactionImagePath = obj.optString("reactionImagePath").takeIf { it.isNotBlank() },

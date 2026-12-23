@@ -53,6 +53,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -81,6 +82,7 @@ private fun fontFileForName(fontName: String): String {
         "bangers" -> "bangers.ttf"
         "permanent marker" -> "permanent_marker.ttf"
         "bungee" -> "bungee.ttf"
+        "noto naskh arabic" -> "noto_naskh_arabic.ttf"
         else -> "montserrat_black.ttf"
     }
 }
@@ -147,7 +149,9 @@ fun CreatePreviewCard(
     editDefaults: CreateEditDefaults,
     quality: VideoQuality,
     resolvedLogoPath: String?,
-    hasStockKeys: Boolean
+    hasStockKeys: Boolean,
+    languageCode: String = "",
+    captionsOnly: Boolean = false
 ) {
     val context = LocalContext.current
     val use720p = quality == VideoQuality.P720
@@ -156,13 +160,23 @@ fun CreatePreviewCard(
     }
     val frameRatio = remember(effectiveAspectRatio) { ratioFloat(effectiveAspectRatio) }
     val isStream = effectiveKind == "stream"
-    val isSplitScreen = editDefaults.layoutMode == "stacked" ||
-        (editDefaults.layoutMode == "auto" && isStream)
+    val isSplitScreen = !captionsOnly && (
+        editDefaults.layoutMode == "stacked" ||
+            (editDefaults.layoutMode == "auto" && isStream)
+        )
 
     val preset = AssCaptionGenerator.PRESETS[editDefaults.captionPreset.lowercase()]
         ?: AssCaptionGenerator.PRESETS.getValue("bold")
-    val captionsVisible = editDefaults.captionPreset.lowercase() != "off"
-    val chosenFontName = editDefaults.captionFont.ifBlank { preset.fontName }
+    val captionsVisible = captionsOnly || editDefaults.captionPreset.lowercase() != "off"
+    val baseLang = remember(languageCode) {
+        languageCode.trim().lowercase().substringBefore('-').substringBefore('_')
+    }
+    val isRtlLang = baseLang in setOf("ur", "ar", "fa")
+    val chosenFontName = if (isRtlLang) {
+        "Noto Naskh Arabic"
+    } else {
+        editDefaults.captionFont.ifBlank { preset.fontName }
+    }
     val fontFamily = remember(chosenFontName) {
         try {
             val tf = Typeface.createFromAsset(context.assets, "fonts/${fontFileForName(chosenFontName)}")
@@ -194,10 +208,14 @@ fun CreatePreviewCard(
         effectiveAspectRatio,
         isSplitScreen,
         editDefaults,
-        hasStockKeys
+        hasStockKeys,
+        captionsOnly,
+        isRtlLang
     ) {
         val parts = mutableListOf<String>()
-        if (promptParsed.exactRange != null) {
+        if (captionsOnly) {
+            parts.add("Captions only (full video, no cutting)")
+        } else if (promptParsed.exactRange != null) {
             parts.add(
                 "Exact cut ${PromptParser.formatSeconds(promptParsed.exactRange.startSeconds)}–" +
                     PromptParser.formatSeconds(promptParsed.exactRange.endSeconds)
@@ -212,10 +230,12 @@ fun CreatePreviewCard(
         }
         val minS = promptParsed.minClipSeconds
         val maxS = promptParsed.maxClipSeconds
-        if (promptParsed.exactRange == null && minS != null && maxS != null) {
+        if (!captionsOnly && promptParsed.exactRange == null && minS != null && maxS != null) {
             parts.add(if (minS == maxS) "~${minS}s" else "${minS}–${maxS}s")
         }
-        parts.add(kindDisplayLabel(effectiveKind))
+        if (!captionsOnly) {
+            parts.add(kindDisplayLabel(effectiveKind))
+        }
         parts.add(
             when {
                 isSplitScreen -> "Split screen"
@@ -227,16 +247,20 @@ fun CreatePreviewCard(
         buildString {
             append(parts.joinToString(" • "))
             val extras = mutableListOf<String>()
-            if (editDefaults.cutPausesAndFillers) extras.add("cut pauses")
-            if (editDefaults.punchIns) extras.add("punch-ins")
-            if (editDefaults.showHookLine) extras.add("hook")
-            if (editDefaults.keepClipTitleOnTop) extras.add("title")
-            if (editDefaults.showEmojis) extras.add("emoji")
-            if (editDefaults.autoBRoll && !isStream && hasStockKeys) extras.add("B-roll")
-            if (editDefaults.musicEnabled) extras.add("music (${editDefaults.musicLevel})")
-            if (editDefaults.addSfx) extras.add("SFX")
-            if (editDefaults.reactionOnBigMoment) extras.add("reaction ${editDefaults.reactionEmoji}")
-            if (editDefaults.replayOpener) extras.add("loudest opener")
+            if (!captionsOnly) {
+                if (editDefaults.cutPausesAndFillers) extras.add("cut pauses")
+                if (editDefaults.punchIns) extras.add("punch-ins")
+                if (editDefaults.showHookLine) extras.add("hook")
+                if (editDefaults.keepClipTitleOnTop) extras.add("title")
+                if (editDefaults.showEmojis) extras.add("emoji")
+                if (editDefaults.autoBRoll && !isStream && hasStockKeys) extras.add("B-roll")
+                if (editDefaults.musicEnabled) extras.add("music (${editDefaults.musicLevel})")
+                if (editDefaults.addSfx) extras.add("SFX")
+                if (editDefaults.reactionOnBigMoment) extras.add("reaction ${editDefaults.reactionEmoji}")
+                if (editDefaults.replayOpener) extras.add("loudest opener")
+            }
+            if (editDefaults.voiceBoostLevel != "off") extras.add("voice boost (${editDefaults.voiceBoostLevel})")
+            if (isRtlLang) extras.add("RTL Noto Naskh Arabic")
             if (extras.isNotEmpty()) {
                 append("\nEdits: ")
                 append(extras.joinToString(", "))
@@ -524,9 +548,19 @@ fun CreatePreviewCard(
                             else -> 0.dp
                         }
 
-                        val rawW1 = if (preset.upperCase) "THIS" else "This"
-                        val rawW2 = if (preset.upperCase) "CLIP" else "clip"
-                        val rawW3 = if (preset.upperCase) "HITS" else "hits"
+                        val (rawW1, rawW2, rawW3) = if (isRtlLang) {
+                            if (baseLang == "ur") {
+                                Triple("یہ", "کلپ", "شاندار ہے")
+                            } else {
+                                Triple("هذا", "المقطع", "رائع")
+                            }
+                        } else {
+                            Triple(
+                                if (preset.upperCase) "THIS" else "This",
+                                if (preset.upperCase) "CLIP" else "clip",
+                                if (preset.upperCase) "HITS" else "hits"
+                            )
+                        }
                         val emojiSuffix = if (editDefaults.showEmojis) " 🔥" else ""
 
                         val annotated = buildAnnotatedString {
@@ -559,8 +593,9 @@ fun CreatePreviewCard(
                                 style = TextStyle(
                                     fontFamily = fontFamily,
                                     fontSize = fontSp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = preset.spacing.sp * 0.4f,
+                                    fontWeight = if (isRtlLang) FontWeight.Bold else FontWeight.Black,
+                                    letterSpacing = if (isRtlLang) 0.sp else preset.spacing.sp * 0.4f,
+                                    textDirection = if (isRtlLang) TextDirection.Rtl else TextDirection.ContentOrLtr,
                                     textAlign = TextAlign.Center,
                                     shadow = if (!preset.opaqueBox) {
                                         Shadow(
