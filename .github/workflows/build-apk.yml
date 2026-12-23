@@ -4,6 +4,10 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -25,10 +29,14 @@ jobs:
       - name: Ensure debug.keystore exists
         run: |
           if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            if [ -s debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
           fi
 
       - name: Build Debug APK
@@ -36,8 +44,51 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Upload APK
+      - name: Prepare release APK metadata
+        id: release_meta
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            TITLE="ClipMint $GITHUB_REF_NAME"
+            APK_NAME="ClipMint-${GITHUB_REF_NAME}.apk"
+            IS_TAG="true"
+          else
+            TAG="latest"
+            TITLE="ClipMint Latest Test Build"
+            APK_NAME="ClipMint-latest.apk"
+            IS_TAG="false"
+          fi
+          mkdir -p release-assets
+          cp app/build/outputs/apk/debug/app-debug.apk "release-assets/${APK_NAME}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=release-assets/${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "is_tag=${IS_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Move rolling latest tag
+        if: steps.release_meta.outputs.is_tag != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin latest
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: ${{ steps.release_meta.outputs.title }}
+          body: |
+            Download the `.apk` file below and open it on your Android phone to install or update ClipMint.
+            Commit: `${{ github.sha }}`
+          files: ${{ steps.release_meta.outputs.apk_path }}
+          prerelease: false
+          make_latest: "true"
+          fail_on_unmatched_files: true
+          generate_release_notes: ${{ steps.release_meta.outputs.is_tag == 'true' }}
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ClipMint-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.release_meta.outputs.apk_path }}
