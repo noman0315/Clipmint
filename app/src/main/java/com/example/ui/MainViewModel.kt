@@ -274,14 +274,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Analyzing scenes & ranking highlights..."
                 )
 
-                // Step 2: Rank highlights (Custom = use prompt's count or auto)
+                // Step 2: Rank highlights (prompt number always wins over chip; null = auto ~1 clip per 4 min)
                 _rankingInProgress.value = true
                 val parsedBase = PromptParser.parseLocal(promptText, defaultClipCount ?: 5)
-                val parsedLocal = if (defaultClipCount != null) {
-                    parsedBase.copy(numClips = defaultClipCount, aspectRatio = aspectRatio)
+                val effectiveCount = parsedBase.numClips ?: defaultClipCount
+                val effectiveAspectRatio = if (aspectRatio == "auto" || aspectRatio.isBlank()) {
+                    parsedBase.aspectRatio ?: "9:16"
                 } else {
-                    parsedBase.copy(aspectRatio = aspectRatio)
+                    aspectRatio
                 }
+                val parsedLocal = parsedBase.copy(
+                    numClips = effectiveCount,
+                    aspectRatio = effectiveAspectRatio
+                )
                 val countDesc = parsedLocal.numClips?.toString() ?: "auto"
                 _rankingStatus.value = "Step 3/4: Ranking $countDesc highlight(s)..."
                 val transcriptFile = File(doneUi.transcriptPath)

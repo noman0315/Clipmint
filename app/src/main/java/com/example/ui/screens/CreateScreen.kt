@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -83,6 +84,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -172,8 +174,10 @@ fun CreateScreen(
     var replacementKey by remember { mutableStateOf("") }
     var promptText by remember { mutableStateOf("") }
     var selectedKind by remember { mutableStateOf<String?>(null) }
-    var selectedAspectRatio by remember { mutableStateOf("9:16") }
-    var selectedClipCount by remember { mutableStateOf<Int?>(5) }
+    var selectedAspectRatio by remember { mutableStateOf("auto") }
+    var selectedClipCount by remember { mutableStateOf<Int?>(null) }
+    var useOtherClipCount by remember { mutableStateOf(false) }
+    var otherClipCountText by remember { mutableStateOf("12") }
     val localCtx = LocalContext.current
     val initialEdit = remember { EditDefaultsStore.load(localCtx) }
     var editDefaults by remember { mutableStateOf(initialEdit) }
@@ -187,13 +191,31 @@ fun CreateScreen(
     var selectedSrtUri by remember { mutableStateOf<Uri?>(null) }
     var selectedSrtName by remember { mutableStateOf<String?>(null) }
 
+    val promptParsed = remember(promptText) {
+        PromptParser.parseLocal(promptText)
+    }
+    val chipOrOtherCount = if (useOtherClipCount) {
+        otherClipCountText.toIntOrNull()?.coerceIn(1, 100)
+    } else {
+        selectedClipCount
+    }
+    val promptCountWins = promptParsed.numClips != null
+    val effectiveClipCount = promptParsed.numClips ?: chipOrOtherCount
+    val effectiveAspectRatio = if (selectedAspectRatio == "auto") {
+        promptParsed.aspectRatio ?: "9:16"
+    } else {
+        selectedAspectRatio
+    }
+    val effectiveKind = selectedKind ?: promptParsed.contentKind
+    val resolvedLogoPath = savedLogoPath?.takeIf { File(it).exists() }
+
     val updateEdit: (CreateEditDefaults) -> Unit = { next ->
         editDefaults = next
         EditDefaultsStore.save(localCtx, next)
     }
 
     val hasStockKeys = settings.pexelsKey.isNotBlank() || settings.pixabayKey.isNotBlank()
-    val isStreamSelected = selectedKind == "stream"
+    val isStreamSelected = effectiveKind == "stream"
 
     val logoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -933,6 +955,30 @@ fun CreateScreen(
             ) {
                 NumberedSectionHeader(number = 2, title = "What to make")
 
+                // Example prompt chips at the top
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val examples = listOf(
+                        "5 funny clips",
+                        "10 stream highlights",
+                        "Cut 1:00 to 1:45",
+                        "Podcast best takes, 20-35s",
+                        "3 epic tutorial moments"
+                    )
+                    items(examples) { example ->
+                        ClipMintPillChip(
+                            selected = promptText.trim().equals(example, ignoreCase = true),
+                            onClick = { promptText = example },
+                            label = { Text(example) },
+                            modifier = Modifier.testTag(
+                                "create_example_chip_${example.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}"
+                            )
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = promptText,
                     onValueChange = { promptText = it },
@@ -943,6 +989,44 @@ fun CreateScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("create_prompt_input")
+                )
+
+                // Live local reply (zero API calls)
+                val liveReplyText = remember(promptText, promptParsed, effectiveClipCount, chipOrOtherCount, promptCountWins, selectedAspectRatio, effectiveAspectRatio, effectiveKind) {
+                    if (promptParsed.exactRange != null) {
+                        promptParsed.reply
+                    } else {
+                        buildString {
+                            when {
+                                promptCountWins -> {
+                                    append("${promptParsed.numClips} clips (number from prompt")
+                                    if (chipOrOtherCount != null && chipOrOtherCount != promptParsed.numClips) {
+                                        append(", overrides $chipOrOtherCount")
+                                    }
+                                    append(")")
+                                }
+                                effectiveClipCount != null -> append("$effectiveClipCount clips")
+                                else -> append("Auto (about 1 clip per 4 minutes)")
+                            }
+                            if (effectiveKind != null) append(" ($effectiveKind)")
+                            val minS = promptParsed.minClipSeconds
+                            val maxS = promptParsed.maxClipSeconds
+                            if (minS != null && maxS != null) {
+                                append(", ${minS}-${maxS}s each")
+                            }
+                            append(", $effectiveAspectRatio")
+                            if (selectedAspectRatio == "auto" && promptParsed.aspectRatio != null) {
+                                append(" from words")
+                            }
+                            append(".")
+                        }
+                    }
+                }
+                Text(
+                    text = liveReplyText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.testTag("create_local_prompt_reply")
                 )
 
                 Row(
@@ -969,11 +1053,11 @@ fun CreateScreen(
                         Text("Save prompt")
                     }
                 }
-                if (parsedPromptReply.isNotBlank()) {
+                if (parsedPromptReply.isNotBlank() && parsedPromptReply != liveReplyText) {
                     Text(
                         text = parsedPromptReply,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -985,11 +1069,17 @@ fun CreateScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("9:16", "16:9", "1:1", "4:5").forEach { ar ->
+                    listOf(
+                        "auto" to "From my words",
+                        "9:16" to "9:16",
+                        "4:5" to "4:5",
+                        "1:1" to "1:1",
+                        "16:9" to "16:9"
+                    ).forEach { (ar, label) ->
                         ClipMintPillChip(
                             selected = selectedAspectRatio == ar,
                             onClick = { selectedAspectRatio = ar },
-                            label = { Text(ar) },
+                            label = { Text(label) },
                             modifier = Modifier.testTag("create_ratio_${ar.replace(':', '_')}")
                         )
                     }
@@ -1002,12 +1092,13 @@ fun CreateScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(
-                        null to "Auto kind",
-                        "stream" to "Stream",
-                        "podcast" to "Podcast",
+                        null to "Work it out",
+                        "stream" to "Stream or gaming",
                         "vlog" to "Vlog",
+                        "podcast" to "Podcast or interview",
                         "tutorial" to "Tutorial",
-                        "sports" to "Sports"
+                        "sports" to "Sports or fights",
+                        "other" to "Something else"
                     ).forEach { (id, label) ->
                         ClipMintPillChip(
                             selected = selectedKind == id,
@@ -1031,38 +1122,61 @@ fun CreateScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val clipCountChoices: List<Pair<Int?, String>> = listOf(
-                        null to "Custom",
-                        5 to "5",
-                        10 to "10",
-                        15 to "15",
-                        20 to "20",
-                        50 to "50"
+                    ClipMintPillChip(
+                        selected = !useOtherClipCount && selectedClipCount == null,
+                        onClick = {
+                            useOtherClipCount = false
+                            selectedClipCount = null
+                        },
+                        label = { Text("Auto (about 1 clip per 4 minutes)") },
+                        modifier = Modifier.testTag("create_clips_count_auto")
                     )
-                    clipCountChoices.forEach { (count, label) ->
+                    listOf(5, 10, 20, 50).forEach { count ->
                         ClipMintPillChip(
-                            selected = selectedClipCount == count,
-                            onClick = { selectedClipCount = count },
-                            label = { Text(label) },
-                            modifier = Modifier.testTag(
-                                if (count == null) "create_clips_count_custom"
-                                else "create_clips_count_$count"
-                            )
+                            selected = !useOtherClipCount && selectedClipCount == count,
+                            onClick = {
+                                useOtherClipCount = false
+                                selectedClipCount = count
+                            },
+                            label = { Text(count.toString()) },
+                            modifier = Modifier.testTag("create_clips_count_$count")
                         )
                     }
+                    ClipMintPillChip(
+                        selected = useOtherClipCount,
+                        onClick = { useOtherClipCount = true },
+                        label = { Text("Other") },
+                        modifier = Modifier.testTag("create_clips_count_other")
+                    )
                 }
-                if (selectedClipCount == null) {
-                    val promptCount = remember(promptText) {
-                        PromptParser.parseLocal(promptText).numClips
-                    }
-                    Text(
-                        text = if (promptCount != null) {
-                            "Custom: prompt asks for $promptCount clip(s)."
-                        } else {
-                            "Custom: follows your prompt (or picks automatically if no number is written)."
+                if (useOtherClipCount) {
+                    OutlinedTextField(
+                        value = otherClipCountText,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(3)
+                            otherClipCountText = digits
                         },
+                        label = { Text("Number of clips (1 to 100)") },
+                        singleLine = true,
+                        isError = otherClipCountText.toIntOrNull()?.let { it !in 1..100 } ?: true,
+                        supportingText = {
+                            val parsed = otherClipCountText.toIntOrNull()
+                            if (parsed == null || parsed !in 1..100) {
+                                Text("Enter a number from 1 to 100.")
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = ClipMintInputShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_clips_count_other_input")
+                    )
+                }
+                if (promptCountWins) {
+                    Text(
+                        text = "Your prompt asks for ${promptParsed.numClips} clip(s), which overrides the chip selection.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.tertiary
                     )
                 }
             }
@@ -1433,10 +1547,23 @@ fun CreateScreen(
         }
 
         val currentDefaultLook = editDefaults.toClipEditOptions(
-            aspectRatio = selectedAspectRatio,
+            aspectRatio = effectiveAspectRatio,
             isStreamContent = isStreamSelected,
             hasStockKeys = hasStockKeys,
-            resolvedLogoPath = savedLogoPath?.takeIf { File(it).exists() }
+            resolvedLogoPath = resolvedLogoPath
+        )
+
+        // LIVE PREVIEW CARD
+        CreatePreviewCard(
+            effectiveAspectRatio = effectiveAspectRatio,
+            effectiveKind = effectiveKind,
+            effectiveClipCount = effectiveClipCount,
+            promptCountWins = promptCountWins,
+            promptParsed = promptParsed,
+            editDefaults = editDefaults,
+            quality = quality,
+            resolvedLogoPath = resolvedLogoPath,
+            hasStockKeys = hasStockKeys
         )
 
         // 3. RENDER CARD (Quality, spoken language, main red button)
@@ -1511,8 +1638,8 @@ fun CreateScreen(
                                 language,
                                 promptText,
                                 selectedKind,
-                                selectedAspectRatio,
-                                selectedClipCount,
+                                effectiveAspectRatio,
+                                effectiveClipCount,
                                 currentDefaultLook,
                                 selectedSrtUri?.toString()
                             )
@@ -1526,8 +1653,8 @@ fun CreateScreen(
                                 language,
                                 promptText,
                                 selectedKind,
-                                selectedAspectRatio,
-                                selectedClipCount,
+                                effectiveAspectRatio,
+                                effectiveClipCount,
                                 currentDefaultLook,
                                 selectedSrtUri?.toString()
                             )
@@ -1556,17 +1683,16 @@ fun CreateScreen(
                         Icon(Icons.Filled.PlayArrow, contentDescription = null)
                     }
                     Spacer(Modifier.width(8.dp))
-                    val countLabel = if (selectedClipCount != null) {
-                        "$selectedClipCount"
-                    } else {
-                        val pCount = PromptParser.parseLocal(promptText).numClips
-                        if (pCount != null) "$pCount from prompt" else "Custom"
+                    val countLabel = when {
+                        effectiveClipCount != null && promptCountWins -> "$effectiveClipCount from prompt"
+                        effectiveClipCount != null -> "$effectiveClipCount"
+                        else -> "Auto"
                     }
                     Text(
                         text = when {
                             isRendering -> "Rendering Shorts..."
                             pipeline.isActive || rankingInProgress -> "Generating Shorts..."
-                            else -> "Generate Shorts ($countLabel • $selectedAspectRatio)"
+                            else -> "Generate Shorts ($countLabel • $effectiveAspectRatio)"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
