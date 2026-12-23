@@ -6,11 +6,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Settings
@@ -25,8 +34,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -167,24 +181,103 @@ class MainActivity : ComponentActivity() {
                     val currentRoute = backStackEntry?.destination?.route
                     val showBottomBar = currentRoute in bottomTabs.map { it.route }
 
-                    Scaffold(
-                        modifier = Modifier.fillMaxSize(),
-                        containerColor = MaterialTheme.colorScheme.background,
-                        bottomBar = {
-                            if (showBottomBar) {
-                                Column {
-                                    HorizontalDivider(
-                                        thickness = 1.dp,
-                                        color = MaterialTheme.colorScheme.outline
-                                    )
-                                    NavigationBar(
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val useRail = showBottomBar && maxWidth >= 600.dp
+
+                        Scaffold(
+                            modifier = Modifier.fillMaxSize(),
+                            containerColor = MaterialTheme.colorScheme.background,
+                            contentWindowInsets = when {
+                                currentRoute == Routes.PLAYER -> WindowInsets(0, 0, 0, 0)
+                                useRail -> WindowInsets.safeDrawing.only(
+                                    WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End
+                                )
+                                showBottomBar -> WindowInsets.safeDrawing.only(
+                                    WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                                )
+                                else -> WindowInsets.safeDrawing
+                            },
+                            bottomBar = {
+                                if (showBottomBar && !useRail) {
+                                    Column {
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = MaterialTheme.colorScheme.outline
+                                        )
+                                        NavigationBar(
+                                            containerColor = MaterialTheme.colorScheme.background,
+                                            contentColor = MaterialTheme.colorScheme.onBackground,
+                                            tonalElevation = 0.dp,
+                                            windowInsets = WindowInsets.safeDrawing.only(
+                                                WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
+                                            )
+                                        ) {
+                                            bottomTabs.forEach { tab ->
+                                                val selected = currentRoute == tab.route
+                                                NavigationBarItem(
+                                                    selected = selected,
+                                                    onClick = {
+                                                        navController.navigate(tab.route) {
+                                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                                saveState = true
+                                                            }
+                                                            launchSingleTop = true
+                                                            restoreState = true
+                                                        }
+                                                    },
+                                                    icon = {
+                                                        Icon(
+                                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                            contentDescription = stringResource(tab.labelRes)
+                                                        )
+                                                    },
+                                                    label = {
+                                                        Text(
+                                                            text = stringResource(tab.labelRes),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    },
+                                                    colors = NavigationBarItemDefaults.colors(
+                                                        selectedIconColor = MaterialTheme.colorScheme.onBackground,
+                                                        selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                                                        indicatorColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    ),
+                                                    modifier = Modifier.testTag(tab.testTag)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        ) { innerPadding ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .let {
+                                        if (currentRoute == Routes.PLAYER) it
+                                        else it
+                                            .padding(innerPadding)
+                                            .consumeWindowInsets(innerPadding)
+                                            .imePadding()
+                                    }
+                            ) {
+                                if (useRail) {
+                                    NavigationRail(
                                         containerColor = MaterialTheme.colorScheme.background,
                                         contentColor = MaterialTheme.colorScheme.onBackground,
-                                        tonalElevation = 0.dp
+                                        windowInsets = WindowInsets.safeDrawing.only(
+                                            WindowInsetsSides.Vertical + WindowInsetsSides.Start
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .verticalScroll(rememberScrollState())
                                     ) {
                                         bottomTabs.forEach { tab ->
                                             val selected = currentRoute == tab.route
-                                            NavigationBarItem(
+                                            NavigationRailItem(
                                                 selected = selected,
                                                 onClick = {
                                                     navController.navigate(tab.route) {
@@ -201,8 +294,14 @@ class MainActivity : ComponentActivity() {
                                                         contentDescription = stringResource(tab.labelRes)
                                                     )
                                                 },
-                                                label = { Text(stringResource(tab.labelRes)) },
-                                                colors = NavigationBarItemDefaults.colors(
+                                                label = {
+                                                    Text(
+                                                        text = stringResource(tab.labelRes),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                },
+                                                colors = NavigationRailItemDefaults.colors(
                                                     selectedIconColor = MaterialTheme.colorScheme.onBackground,
                                                     selectedTextColor = MaterialTheme.colorScheme.onBackground,
                                                     indicatorColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -213,23 +312,16 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                     }
+                                    VerticalDivider(
+                                        thickness = 1.dp,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
                                 }
-                            }
-                        }
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding)
-                                .let {
-                                    if (showBottomBar) it
-                                    else it.windowInsetsPadding(WindowInsets.statusBars)
-                                }
-                        ) {
-                            NavHost(
-                                navController = navController,
-                                startDestination = Routes.CREATE
-                            ) {
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    NavHost(
+                                        navController = navController,
+                                        startDestination = Routes.CREATE
+                                    ) {
                                 composable(Routes.CREATE) {
                                     CreateScreen(
                                         settings = settings,
@@ -428,6 +520,8 @@ class MainActivity : ComponentActivity() {
                                         onSaveCookies = viewModel::saveYouTubeCookiesFromWebView,
                                         onBack = { navController.popBackStack() }
                                     )
+                                }
+                            }
                                 }
                             }
                         }

@@ -7,16 +7,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +61,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +80,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.core.media.TranscriptWord
 import com.example.core.ranking.HighlightRanker
@@ -83,7 +91,7 @@ import com.example.ui.theme.AccentRed
 import com.example.ui.theme.StatusErr
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ClipPlayerScreen(
     clip: ClipEntity,
@@ -107,19 +115,20 @@ fun ClipPlayerScreen(
     val file = remember(clip.filePath) { File(clip.filePath) }
     val hasVideo = file.exists() && file.length() > 0L
 
-    var muted by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(true) }
-    var activeTool by remember { mutableStateOf<PlayerTool?>(null) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var muted by rememberSaveable { mutableStateOf(false) }
+    var isPlaying by rememberSaveable { mutableStateOf(true) }
+    var activeTool by rememberSaveable { mutableStateOf<PlayerTool?>(null) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val exoPlayer = remember(clip.filePath) {
         ExoPlayer.Builder(context).build().apply {
             repeatMode = Player.REPEAT_MODE_ONE
+            volume = if (muted) 0f else 1f
             if (file.exists()) {
                 setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
                 prepare()
-                playWhenReady = true
+                playWhenReady = isPlaying
             }
         }
     }
@@ -154,7 +163,11 @@ fun ClipPlayerScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Delete clip?") },
-            text = { Text("Remove \"${clip.title}\" permanently?") },
+            text = {
+                Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Remove \"${clip.title}\" permanently?")
+                }
+            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -166,53 +179,140 @@ fun ClipPlayerScreen(
                         containerColor = StatusErr,
                         contentColor = Color.White
                     ),
-                    modifier = Modifier.testTag("player_confirm_delete_button")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("player_confirm_delete_button")
                 ) {
                     Text("Delete")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Cancel")
                 }
             }
         )
     }
 
-    Box(
+    val renderRailButtons: @Composable () -> Unit = {
+        RailButton(
+            icon = if (isPlaying && hasVideo) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            label = if (isPlaying && hasVideo) "Pause" else "Play",
+            testTag = "player_rail_play",
+            onClick = togglePlay
+        )
+        RailButton(
+            icon = if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+            label = "Sound",
+            tint = if (muted) Color.White.copy(alpha = 0.55f) else Color.White,
+            testTag = "player_rail_sound",
+            onClick = toggleSound
+        )
+        RailButton(
+            icon = Icons.Filled.ContentCut,
+            label = "Trim",
+            active = activeTool == PlayerTool.TRIM,
+            testTag = "player_rail_trim",
+            onClick = { activeTool = PlayerTool.TRIM }
+        )
+        RailButton(
+            icon = Icons.Filled.ClosedCaption,
+            label = "Captions",
+            active = activeTool == PlayerTool.CAPTIONS,
+            testTag = "player_rail_captions",
+            onClick = { activeTool = PlayerTool.CAPTIONS }
+        )
+        RailButton(
+            icon = Icons.Filled.Crop,
+            label = "Frame",
+            active = activeTool == PlayerTool.FRAME,
+            testTag = "player_rail_frame",
+            onClick = { activeTool = PlayerTool.FRAME }
+        )
+        RailButton(
+            icon = Icons.Filled.TextFields,
+            label = "Text",
+            active = activeTool == PlayerTool.TEXT,
+            testTag = "player_rail_text",
+            onClick = { activeTool = PlayerTool.TEXT }
+        )
+        RailButton(
+            icon = Icons.Filled.ZoomIn,
+            label = "Zoom",
+            active = activeTool == PlayerTool.ZOOM,
+            testTag = "player_rail_zoom",
+            onClick = { activeTool = PlayerTool.ZOOM }
+        )
+        RailButton(
+            icon = Icons.Filled.EmojiEmotions,
+            label = "React",
+            active = activeTool == PlayerTool.REACT,
+            testTag = "player_rail_react",
+            onClick = { activeTool = PlayerTool.REACT }
+        )
+        RailButton(
+            icon = Icons.Filled.RocketLaunch,
+            label = "Boost",
+            tint = MaterialTheme.colorScheme.tertiary,
+            testTag = "player_rail_boost",
+            onClick = { onBoostClip(clip) }
+        )
+        RailButton(
+            icon = Icons.Filled.SaveAlt,
+            label = "Save",
+            testTag = "player_rail_save",
+            onClick = {
+                if (hasVideo) {
+                    onSaveToGallery(clip) { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    Toast.makeText(context, "Render this clip first to save it.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+        RailButton(
+            icon = Icons.Filled.Delete,
+            label = "Delete",
+            tint = StatusErr,
+            testTag = "player_rail_delete",
+            onClick = { showDeleteConfirm = true }
+        )
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .safeDrawingPadding()
     ) {
-        // Full-screen video surface (tap anywhere to play/pause)
-        if (hasVideo) {
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
+        val isLandscape = maxWidth > maxHeight
+        val videoSurface: @Composable (Modifier) -> Unit = { m ->
+            if (hasVideo) {
+                AndroidView(
+                    modifier = m.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = togglePlay
                     ),
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = false
-                        setBackgroundColor(android.graphics.Color.BLACK)
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== exoPlayer) view.player = exoPlayer
                     }
-                },
-                update = { view ->
-                    if (view.player !== exoPlayer) view.player = exoPlayer
-                }
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 40.dp),
-                contentAlignment = Alignment.Center
-            ) {
+                )
+            } else {
+                Box(
+                    modifier = m.padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -234,7 +334,7 @@ fun ClipPlayerScreen(
                         enabled = !isRendering,
                         colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
                         shape = CircleShape,
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         if (isRendering) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
@@ -245,6 +345,95 @@ fun ClipPlayerScreen(
                 }
             }
         }
+        }
+
+        if (isLandscape) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
+                    videoSurface(Modifier.fillMaxSize())
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .testTag("player_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = Color.White
+                            )
+                        }
+                        Surface(shape = CircleShape, color = AccentRed) {
+                            Text(
+                                text = "#${clip.rank} • ${HighlightRanker.gradeForScore(clip.finalScore)} (${clip.finalScore})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 160.dp, max = 230.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xFF141414))
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = clip.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${PromptParser.formatSeconds(clip.startSeconds)} – ${PromptParser.formatSeconds(clip.endSeconds)} • ${clip.layout}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                    if (isRendering || !renderMessage.isNullOrBlank()) {
+                        val showBanner = isRendering || renderMessage?.contains("Rendered", ignoreCase = true) == true ||
+                            renderMessage?.contains("warning", ignoreCase = true) == true ||
+                            renderMessage?.contains("error", ignoreCase = true) == true ||
+                            renderMessage?.contains("failed", ignoreCase = true) == true
+                        if (showBanner && !renderMessage.isNullOrBlank()) {
+                            Text(
+                                text = renderMessage,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        renderRailButtons()
+                    }
+                }
+            }
+        } else {
+            videoSurface(Modifier.fillMaxSize())
 
         // Top & bottom subtle gradient scrims so text and icons stay readable
         Box(
@@ -366,8 +555,7 @@ fun ClipPlayerScreen(
             }
         }
 
-        // Right-side vertical button column:
-        // Play, Sound, Trim, Captions, Frame, Text, Zoom, React, Boost, Save, Delete
+        // Right-side vertical button column (all edit tools reachable via scroll)
         Column(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
@@ -376,89 +564,8 @@ fun ClipPlayerScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            RailButton(
-                icon = if (isPlaying && hasVideo) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                label = if (isPlaying && hasVideo) "Pause" else "Play",
-                testTag = "player_rail_play",
-                onClick = togglePlay
-            )
-            RailButton(
-                icon = if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                label = "Sound",
-                tint = if (muted) Color.White.copy(alpha = 0.55f) else Color.White,
-                testTag = "player_rail_sound",
-                onClick = toggleSound
-            )
-            RailButton(
-                icon = Icons.Filled.ContentCut,
-                label = "Trim",
-                active = activeTool == PlayerTool.TRIM,
-                testTag = "player_rail_trim",
-                onClick = { activeTool = PlayerTool.TRIM }
-            )
-            RailButton(
-                icon = Icons.Filled.ClosedCaption,
-                label = "Captions",
-                active = activeTool == PlayerTool.CAPTIONS,
-                testTag = "player_rail_captions",
-                onClick = { activeTool = PlayerTool.CAPTIONS }
-            )
-            RailButton(
-                icon = Icons.Filled.Crop,
-                label = "Frame",
-                active = activeTool == PlayerTool.FRAME,
-                testTag = "player_rail_frame",
-                onClick = { activeTool = PlayerTool.FRAME }
-            )
-            RailButton(
-                icon = Icons.Filled.TextFields,
-                label = "Text",
-                active = activeTool == PlayerTool.TEXT,
-                testTag = "player_rail_text",
-                onClick = { activeTool = PlayerTool.TEXT }
-            )
-            RailButton(
-                icon = Icons.Filled.ZoomIn,
-                label = "Zoom",
-                active = activeTool == PlayerTool.ZOOM,
-                testTag = "player_rail_zoom",
-                onClick = { activeTool = PlayerTool.ZOOM }
-            )
-            RailButton(
-                icon = Icons.Filled.EmojiEmotions,
-                label = "React",
-                active = activeTool == PlayerTool.REACT,
-                testTag = "player_rail_react",
-                onClick = { activeTool = PlayerTool.REACT }
-            )
-            RailButton(
-                icon = Icons.Filled.RocketLaunch,
-                label = "Boost",
-                tint = MaterialTheme.colorScheme.tertiary,
-                testTag = "player_rail_boost",
-                onClick = { onBoostClip(clip) }
-            )
-            RailButton(
-                icon = Icons.Filled.SaveAlt,
-                label = "Save",
-                testTag = "player_rail_save",
-                onClick = {
-                    if (hasVideo) {
-                        onSaveToGallery(clip) { msg ->
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        Toast.makeText(context, "Render this clip first to save it.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
-            RailButton(
-                icon = Icons.Filled.Delete,
-                label = "Delete",
-                tint = StatusErr,
-                testTag = "player_rail_delete",
-                onClick = { showDeleteConfirm = true }
-            )
+            renderRailButtons()
+        }
         }
     }
 
@@ -501,14 +608,15 @@ private fun RailButton(
 ) {
     Column(
         modifier = Modifier
-            .width(60.dp)
+            .widthIn(min = 60.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .minimumInteractiveComponentSize()
             .clickable(onClick = onClick)
-            .padding(vertical = 3.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Box(
             modifier = Modifier

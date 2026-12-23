@@ -4,20 +4,26 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -43,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +117,7 @@ private fun formatRunDate(millis: Long): String {
     return SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(millis))
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClipsScreen(
     clips: List<ClipEntity>,
@@ -130,9 +138,9 @@ fun ClipsScreen(
     onDeleteRun: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
-    var searchQuery by remember { mutableStateOf("") }
-    var dateFilter by remember { mutableStateOf(ClipDateFilter.ANY_TIME) }
-    var sortMode by remember { mutableStateOf(ClipSortMode.RANKED) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var dateFilter by rememberSaveable { mutableStateOf(ClipDateFilter.ANY_TIME) }
+    var sortMode by rememberSaveable { mutableStateOf(ClipSortMode.RANKED) }
     var pendingDeleteRun by remember { mutableStateOf<RunClipGroup?>(null) }
 
     val runsById = remember(runs) { runs.associateBy { it.id } }
@@ -201,9 +209,11 @@ fun ClipsScreen(
             onDismissRequest = { pendingDeleteRun = null },
             title = { Text("Delete run?") },
             text = {
-                Text(
-                    "This will permanently delete \"${target.title}\" and all ${target.clips.size} clip(s) from this run."
-                )
+                Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "This will permanently delete \"${target.title}\" and all ${target.clips.size} clip(s) from this run."
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -215,13 +225,16 @@ fun ClipsScreen(
                         containerColor = StatusErr,
                         contentColor = Color.White
                     ),
-                    modifier = Modifier.testTag("confirm_delete_run_button")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_delete_run_button")
                 ) {
                     Text("Delete run")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteRun = null }) {
+                TextButton(
+                    onClick = { pendingDeleteRun = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Cancel")
                 }
             }
@@ -232,6 +245,7 @@ fun ClipsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
@@ -272,23 +286,31 @@ fun ClipsScreen(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("clips_list"),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val gridColumns = when {
+            maxWidth < 360.dp -> 1
+            maxWidth < 600.dp -> 2
+            maxWidth < 840.dp -> 3
+            else -> 4
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("clips_list"),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         // Header + Search + Date filters + Sort chips + Top batch actions
         item(key = "header_controls") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ClipMintBrandHeader(
                     modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "Your clips",
@@ -322,9 +344,12 @@ fun ClipsScreen(
                         .testTag("clips_search_input")
                 )
 
-                // Date filter pill chips: Any time, Today, This week, This month
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(ClipDateFilter.entries) { filter ->
+                // Date filter pill chips wrap cleanly on all widths
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ClipDateFilter.entries.forEach { filter ->
                         ClipMintPillChip(
                             selected = dateFilter == filter,
                             onClick = { dateFilter = filter },
@@ -334,9 +359,12 @@ fun ClipsScreen(
                     }
                 }
 
-                // Sort pill chips: Ranked, Strongest hook, Most energy, Shortest first
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(ClipSortMode.entries) { mode ->
+                // Sort pill chips wrap cleanly on all widths
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ClipSortMode.entries.forEach { mode ->
                         ClipMintPillChip(
                             selected = sortMode == mode,
                             onClick = { sortMode = mode },
@@ -357,7 +385,7 @@ fun ClipsScreen(
                         shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("clips_render_pending_button")
                     ) {
                         Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -379,61 +407,61 @@ fun ClipsScreen(
                             onClick = { onDownloadAllZip(allRenderedClips) },
                             enabled = !batchZipInProgress,
                             shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("clips_download_all_zip_button")
-                        ) {
-                            if (batchZipInProgress) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.FolderZip,
-                                    contentDescription = "Download all clips as ZIP",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (batchZipInProgress) "Creating ZIP..."
-                                else "Download all (${allRenderedClips.size}) • ZIP",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (lastBatchZipFile != null && lastBatchZipFile.exists() && !batchZipInProgress) {
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        val intent = BatchZipExporter.buildZipShareIntent(
-                                            context = context,
-                                            zipFile = lastBatchZipFile,
-                                            title = "ClipMint batch (${allRenderedClips.size} clips)"
-                                        )
-                                        context.startActivity(
-                                            android.content.Intent.createChooser(intent, "Share clips ZIP")
-                                        )
-                                    }.onFailure {
-                                        Toast.makeText(context, "Could not share ZIP.", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                shape = CircleShape,
-                                border = clipMintCardBorder(),
                                 modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("clips_share_zip_button")
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clips_download_all_zip_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Share,
-                                    contentDescription = "Share batch ZIP",
-                                    modifier = Modifier.size(18.dp)
+                                if (batchZipInProgress) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.FolderZip,
+                                        contentDescription = "Download all clips as ZIP",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (batchZipInProgress) "Creating ZIP..."
+                                    else "Download all (${allRenderedClips.size}) • ZIP",
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (lastBatchZipFile != null && lastBatchZipFile.exists() && !batchZipInProgress) {
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            val intent = BatchZipExporter.buildZipShareIntent(
+                                                context = context,
+                                                zipFile = lastBatchZipFile,
+                                                title = "ClipMint batch (${allRenderedClips.size} clips)"
+                                            )
+                                            context.startActivity(
+                                                android.content.Intent.createChooser(intent, "Share clips ZIP")
+                                            )
+                                        }.onFailure {
+                                            Toast.makeText(context, "Could not share ZIP.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    border = clipMintCardBorder(),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clips_share_zip_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Share,
+                                        contentDescription = "Share batch ZIP",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
-                    }
                 }
 
                 if (batchZipMessage != null) {
@@ -526,10 +554,10 @@ fun ClipsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             FilledTonalButton(
                                 onClick = {
@@ -546,7 +574,7 @@ fun ClipsScreen(
                                 enabled = !batchZipInProgress && group.renderedClips.isNotEmpty(),
                                 shape = CircleShape,
                                 modifier = Modifier
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("run_zip_${group.runId}")
                             ) {
                                 Icon(
@@ -566,7 +594,7 @@ fun ClipsScreen(
                                 border = clipMintCardBorder(),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusErr),
                                 modifier = Modifier
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("run_delete_${group.runId}")
                             ) {
                                 Icon(
@@ -582,17 +610,17 @@ fun ClipsScreen(
                 }
             }
 
-            val rows = group.clips.chunked(2)
+            val rows = group.clips.chunked(gridColumns)
             items(
                 items = rows,
                 key = { row -> "run_${group.runId}_row_${row.joinToString("_") { it.id.toString() }}" }
-            ) { pair ->
+            ) { rowClips ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    pair.forEach { clip ->
+                    rowClips.forEach { clip ->
                         ClipGridCard(
                             clip = clip,
                             isThisRendering = renderingClipId == clip.id,
@@ -606,7 +634,7 @@ fun ClipsScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    if (pair.size == 1) {
+                    repeat(gridColumns - rowClips.size) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
                 }
@@ -615,6 +643,7 @@ fun ClipsScreen(
 
         item(key = "bottom_pad") {
             Spacer(Modifier.height(10.dp))
+        }
         }
     }
 }

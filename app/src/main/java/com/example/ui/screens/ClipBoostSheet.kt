@@ -4,16 +4,17 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -45,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +70,7 @@ private enum class BoostPlatform(val id: String, val label: String) {
     TIKTOK("tiktok", "TikTok")
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ClipBoostSheet(
     clip: ClipEntity,
@@ -82,7 +84,7 @@ fun ClipBoostSheet(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedPlatform by remember { mutableStateOf(BoostPlatform.YOUTUBE) }
+    var selectedPlatform by rememberSaveable { mutableStateOf(BoostPlatform.YOUTUBE) }
 
     var viewsInput by remember(boost.views) { mutableStateOf(if (boost.views > 0) boost.views.toString() else "") }
     var likesInput by remember(boost.likes) { mutableStateOf(if (boost.likes > 0) boost.likes.toString() else "") }
@@ -110,6 +112,7 @@ fun ClipBoostSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -143,7 +146,7 @@ fun ClipBoostSheet(
                 enabled = !isGenerating,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("boost_generate_button")
             ) {
                 if (isGenerating) {
@@ -169,9 +172,12 @@ fun ClipBoostSheet(
                 )
             }
 
-            // Mobile-friendly scrollable platform chips
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(BoostPlatform.entries) { p ->
+            // Wrapped platform chips
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                BoostPlatform.entries.forEach { p ->
                     val posted = p.id in boost.postedPlatforms
                     ClipMintPillChip(
                         selected = selectedPlatform == p,
@@ -281,7 +287,7 @@ fun ClipBoostSheet(
                         ) {
                             OutlinedButton(
                                 onClick = { copy("Full post", pack.fullCopyText()) },
-                                modifier = Modifier.weight(1f).height(48.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -300,7 +306,7 @@ fun ClipBoostSheet(
                                         Toast.makeText(context, "Render the clip first to share video.", Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("boost_share_button")
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("boost_share_button")
                             ) {
                                 Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -375,9 +381,9 @@ fun ClipBoostSheet(
                     modifier = Modifier.weight(1f)
                 )
             }
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 val eng = boost.engagementRatePercent
@@ -399,7 +405,7 @@ fun ClipBoostSheet(
                         )
                         Toast.makeText(context, "Stats saved locally.", Toast.LENGTH_SHORT).show()
                     },
-                    modifier = Modifier.height(40.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Save stats")
                 }

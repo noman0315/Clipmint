@@ -22,8 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,23 +171,23 @@ fun CreateScreen(
         customSrtUri: String?
     ) -> Unit = { _, _, _, _, _, _, _ -> }
 ) {
-    var urlInput by remember { mutableStateOf("") }
-    var selectedLocalUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedLocalName by remember { mutableStateOf<String?>(null) }
-    var quality by remember { mutableStateOf(VideoQuality.P1080) }
-    var language by remember { mutableStateOf(SpokenLanguage.EN) }
+    var urlInput by rememberSaveable { mutableStateOf("") }
+    var selectedLocalUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var selectedLocalName by rememberSaveable { mutableStateOf<String?>(null) }
+    var quality by rememberSaveable { mutableStateOf(VideoQuality.P1080) }
+    var language by rememberSaveable { mutableStateOf(SpokenLanguage.EN) }
     var langMenuExpanded by remember { mutableStateOf(false) }
-    var showLogs by remember { mutableStateOf(false) }
-    var showMeteredDialog by remember { mutableStateOf(false) }
-    var cookiesStatusMsg by remember { mutableStateOf<String?>(null) }
-    var replacementKey by remember { mutableStateOf("") }
-    var promptText by remember { mutableStateOf("") }
-    var captionsOnly by remember { mutableStateOf(false) }
-    var selectedKind by remember { mutableStateOf<String?>(null) }
-    var selectedAspectRatio by remember { mutableStateOf("auto") }
-    var selectedClipCount by remember { mutableStateOf<Int?>(null) }
-    var useOtherClipCount by remember { mutableStateOf(false) }
-    var otherClipCountText by remember { mutableStateOf("12") }
+    var showLogs by rememberSaveable { mutableStateOf(false) }
+    var showMeteredDialog by rememberSaveable { mutableStateOf(false) }
+    var cookiesStatusMsg by rememberSaveable { mutableStateOf<String?>(null) }
+    var replacementKey by rememberSaveable { mutableStateOf("") }
+    var promptText by rememberSaveable { mutableStateOf("") }
+    var captionsOnly by rememberSaveable { mutableStateOf(false) }
+    var selectedKind by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedAspectRatio by rememberSaveable { mutableStateOf("auto") }
+    var selectedClipCount by rememberSaveable { mutableStateOf<Int?>(null) }
+    var useOtherClipCount by rememberSaveable { mutableStateOf(false) }
+    var otherClipCountText by rememberSaveable { mutableStateOf("12") }
     val localCtx = LocalContext.current
     val initialEdit = remember { EditDefaultsStore.load(localCtx) }
     var editDefaults by remember { mutableStateOf(initialEdit) }
@@ -198,8 +198,8 @@ fun CreateScreen(
                 ?: MediaLibraryManager.listLogos(localCtx).firstOrNull()?.absolutePath
         )
     }
-    var selectedSrtUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedSrtName by remember { mutableStateOf<String?>(null) }
+    var selectedSrtUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var selectedSrtName by rememberSaveable { mutableStateOf<String?>(null) }
 
     val promptParsed = remember(promptText) {
         PromptParser.parseLocal(promptText)
@@ -316,26 +316,40 @@ fun CreateScreen(
             onDismissRequest = { showMeteredDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Mobile data warning") },
-            text = { Text("You are on a metered connection. Downloading a long video may use significant mobile data. Continue?") },
+            text = {
+                Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text("You are on a metered connection. Downloading a long video may use significant mobile data. Continue?")
+                }
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         showMeteredDialog = false
                         onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("Download anyway") }
             },
             dismissButton = {
-                TextButton(onClick = { showMeteredDialog = false }) { Text("Cancel") }
+                TextButton(
+                    onClick = { showMeteredDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
             }
         )
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 720.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -907,10 +921,10 @@ fun CreateScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
                 // Cookies & Sign-in below
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
                         onClick = { cookiesPicker.launch(arrayOf("text/plain", "*/*")) },
@@ -918,8 +932,7 @@ fun CreateScreen(
                         border = clipMintCardBorder(),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("create_import_cookies_button")
                     ) {
                         Icon(
@@ -934,14 +947,13 @@ fun CreateScreen(
                     TextButton(
                         onClick = onOpenYouTubeSignIn,
                         modifier = Modifier
-                            .weight(1f)
                             .heightIn(min = 48.dp)
                             .testTag("create_youtube_signin_button")
                     ) {
                         Text(
                             text = if (cookiesImported) "Update sign-in" else "Sign in to YouTube",
                             color = MaterialTheme.colorScheme.tertiary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -973,19 +985,19 @@ fun CreateScreen(
                     onCheckedChange = { captionsOnly = it }
                 )
 
-                // Example prompt chips at the top
-                LazyRow(
+                // Example prompt chips wrap cleanly on all widths
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val examples = listOf(
+                    listOf(
                         "5 funny clips",
                         "10 stream highlights",
                         "Cut 1:00 to 1:45",
                         "Podcast best takes, 20-35s",
                         "3 epic tutorial moments"
-                    )
-                    items(examples) { example ->
+                    ).forEach { example ->
                         ClipMintPillChip(
                             selected = promptText.trim().equals(example, ignoreCase = true),
                             onClick = { promptText = example },
@@ -1047,16 +1059,17 @@ fun CreateScreen(
                     modifier = Modifier.testTag("create_local_prompt_reply")
                 )
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
                         onClick = { onParsePrompt(promptText) },
                         shape = CircleShape,
                         border = clipMintCardBorder(),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                        modifier = Modifier.weight(1f).height(44.dp).minimumInteractiveComponentSize().testTag("create_parse_prompt_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("create_parse_prompt_button")
                     ) {
                         Text("Preview plan")
                     }
@@ -1066,7 +1079,7 @@ fun CreateScreen(
                         shape = CircleShape,
                         border = clipMintCardBorder(),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                        modifier = Modifier.weight(1f).height(44.dp).minimumInteractiveComponentSize().testTag("create_save_prompt_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("create_save_prompt_button")
                     ) {
                         Text("Save prompt")
                     }
@@ -1238,16 +1251,17 @@ fun CreateScreen(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(
-                        listOf(
-                            "off" to "Off",
-                            "bold" to "BOLD",
-                            "punch" to "PUNCH",
-                            "clean" to "Clean",
-                            "comic" to "COMIC"
-                        )
-                    ) { (id, label) ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        "off" to "Off",
+                        "bold" to "BOLD",
+                        "punch" to "PUNCH",
+                        "clean" to "Clean",
+                        "comic" to "COMIC"
+                    ).forEach { (id, label) ->
                         ClipMintPillChip(
                             selected = captionPreset == id,
                             onClick = { updateEdit(editDefaults.copy(captionPreset = id)) },
@@ -1258,15 +1272,16 @@ fun CreateScreen(
                 }
 
                 Text("Font", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item {
-                        ClipMintPillChip(
-                            selected = captionFont.isBlank(),
-                            onClick = { updateEdit(editDefaults.copy(captionFont = "")) },
-                            label = { Text("Style's own") }
-                        )
-                    }
-                    items(MediaLibraryManager.BUILT_IN_FONTS) { font ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ClipMintPillChip(
+                        selected = captionFont.isBlank(),
+                        onClick = { updateEdit(editDefaults.copy(captionFont = "")) },
+                        label = { Text("Style's own") }
+                    )
+                    MediaLibraryManager.BUILT_IN_FONTS.forEach { font ->
                         ClipMintPillChip(
                             selected = captionFont == font,
                             onClick = { updateEdit(editDefaults.copy(captionFont = font)) },
@@ -1276,18 +1291,16 @@ fun CreateScreen(
                 }
 
                 Text("Spoken word", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LazyRow(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    item {
-                        ClipMintPillChip(
-                            selected = spokenWordColor.isBlank(),
-                            onClick = { updateEdit(editDefaults.copy(spokenWordColor = "")) },
-                            label = { Text("Style") }
-                        )
-                    }
-                    items(MediaLibraryManager.SPOKEN_WORD_COLORS) { (hex, _) ->
+                    ClipMintPillChip(
+                        selected = spokenWordColor.isBlank(),
+                        onClick = { updateEdit(editDefaults.copy(spokenWordColor = "")) },
+                        label = { Text("Style") }
+                    )
+                    MediaLibraryManager.SPOKEN_WORD_COLORS.forEach { (hex, _) ->
                         CreateColorDot(
                             hex = hex,
                             selected = spokenWordColor.equals(hex, ignoreCase = true),
@@ -1297,18 +1310,16 @@ fun CreateScreen(
                 }
 
                 Text("Other words", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LazyRow(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    item {
-                        ClipMintPillChip(
-                            selected = otherWordsColor.isBlank(),
-                            onClick = { updateEdit(editDefaults.copy(otherWordsColor = "")) },
-                            label = { Text("Style") }
-                        )
-                    }
-                    items(MediaLibraryManager.OTHER_WORD_COLORS) { (hex, _) ->
+                    ClipMintPillChip(
+                        selected = otherWordsColor.isBlank(),
+                        onClick = { updateEdit(editDefaults.copy(otherWordsColor = "")) },
+                        label = { Text("Style") }
+                    )
+                    MediaLibraryManager.OTHER_WORD_COLORS.forEach { (hex, _) ->
                         CreateColorDot(
                             hex = hex,
                             selected = otherWordsColor.equals(hex, ignoreCase = true),
@@ -1318,8 +1329,11 @@ fun CreateScreen(
                 }
 
                 Text("Placement", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("Auto", "Top", "Middle", "Bottom")) { label ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("Auto", "Top", "Middle", "Bottom").forEach { label ->
                         ClipMintPillChip(
                             selected = captionPlacementLabel == label,
                             onClick = { updateEdit(editDefaults.copy(captionPlacementLabel = label)) },
@@ -1330,8 +1344,11 @@ fun CreateScreen(
                 }
 
                 Text("Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("s" to "Small", "m" to "Medium", "l" to "Large", "xl" to "Huge")) { (id, label) ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("s" to "Small", "m" to "Medium", "l" to "Large", "xl" to "Huge").forEach { (id, label) ->
                         ClipMintPillChip(
                             selected = captionSize == id,
                             onClick = { updateEdit(editDefaults.copy(captionSize = id)) },
@@ -1479,7 +1496,7 @@ fun CreateScreen(
                         shape = CircleShape,
                         border = clipMintCardBorder(),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                        modifier = Modifier.height(40.dp).minimumInteractiveComponentSize().testTag("create_pick_logo_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("create_pick_logo_button")
                     ) {
                         Text(if (logoExists) "Change logo" else "Add logo")
                     }
@@ -1526,7 +1543,7 @@ fun CreateScreen(
                             shape = CircleShape,
                             border = clipMintCardBorder(),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                            modifier = Modifier.height(40.dp).minimumInteractiveComponentSize().testTag("create_pick_music_folder_button")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("create_pick_music_folder_button")
                         ) {
                             Text(if (musicTrackCount > 0) "Add music" else "Music folder")
                         }
@@ -1551,8 +1568,11 @@ fun CreateScreen(
                     onCheckedChange = { updateEdit(editDefaults.copy(reactionOnBigMoment = it)) }
                 )
                 if (editDefaults.reactionOnBigMoment) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(MediaLibraryManager.REACTION_PRESETS.filter { it.emoji.isNotEmpty() }) { preset ->
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        MediaLibraryManager.REACTION_PRESETS.filter { it.emoji.isNotEmpty() }.forEach { preset ->
                             ClipMintPillChip(
                                 selected = editDefaults.reactionEmoji == preset.emoji,
                                 onClick = { updateEdit(editDefaults.copy(reactionEmoji = preset.emoji)) },
@@ -1747,7 +1767,7 @@ fun CreateScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .heightIn(min = 54.dp)
                         .testTag("create_generate_shorts_button"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
@@ -1797,7 +1817,7 @@ fun CreateScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("create_start_phase2_button"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -1951,6 +1971,7 @@ fun CreateScreen(
         }
         Spacer(Modifier.height(8.dp))
     }
+    }
 }
 
 @Composable
@@ -2016,8 +2037,7 @@ private fun CreateColorDot(
     }
     Box(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .size(44.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center

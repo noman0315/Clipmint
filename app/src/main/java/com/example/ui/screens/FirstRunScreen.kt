@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,13 +70,13 @@ fun FirstRunScreen(
     onSkip: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedProvider by remember { mutableStateOf(AiProvider.GEMINI) }
-    var primaryKey by remember { mutableStateOf("") }
-    var groqKey by remember { mutableStateOf("") }
-    var ollamaUrl by remember { mutableStateOf("http://192.168.1.100:11434") }
-    var showPrimaryKey by remember { mutableStateOf(false) }
-    var showGroqKey by remember { mutableStateOf(false) }
-    var detectedHint by remember { mutableStateOf<String?>(null) }
+    var selectedProvider by rememberSaveable { mutableStateOf(AiProvider.GEMINI) }
+    var primaryKey by rememberSaveable { mutableStateOf("") }
+    var groqKey by rememberSaveable { mutableStateOf("") }
+    var ollamaUrl by rememberSaveable { mutableStateOf("http://192.168.1.100:11434") }
+    var showPrimaryKey by rememberSaveable { mutableStateOf(false) }
+    var showGroqKey by rememberSaveable { mutableStateOf(false) }
+    var detectedHint by rememberSaveable { mutableStateOf<String?>(null) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -84,8 +85,7 @@ fun FirstRunScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars),
+                .windowInsetsPadding(WindowInsets.safeDrawing),
             contentAlignment = Alignment.TopCenter
         ) {
             Column(
@@ -346,7 +346,7 @@ fun FirstRunScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("first_run_continue_button"),
                     shape = RoundedCornerShape(14.dp),
                     contentPadding = PaddingValues(vertical = 12.dp)
@@ -361,6 +361,7 @@ fun FirstRunScreen(
                     onClick = onSkip,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("first_run_skip_button")
                 ) {
                     Text(stringResource(R.string.first_run_skip))

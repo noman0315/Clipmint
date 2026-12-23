@@ -25,12 +25,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -130,6 +131,8 @@ fun PlayerToolSheetContent(
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
+            .navigationBarsPadding()
+            .imePadding()
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -256,7 +259,7 @@ private fun TrimSheetBody(
                     onOptionsChange(options.copy(trimStartSeconds = next, trimEndSeconds = curEnd))
                 },
                 shape = CircleShape,
-                modifier = Modifier.height(48.dp).testTag("trim_start_minus")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("trim_start_minus")
             ) { Text("-1s") }
             OutlinedButton(
                 onClick = {
@@ -264,7 +267,7 @@ private fun TrimSheetBody(
                     onOptionsChange(options.copy(trimStartSeconds = next, trimEndSeconds = curEnd))
                 },
                 shape = CircleShape,
-                modifier = Modifier.height(48.dp).testTag("trim_start_plus")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("trim_start_plus")
             ) { Text("+1s") }
         }
     }
@@ -283,7 +286,7 @@ private fun TrimSheetBody(
                     onOptionsChange(options.copy(trimStartSeconds = curStart, trimEndSeconds = next))
                 },
                 shape = CircleShape,
-                modifier = Modifier.height(48.dp).testTag("trim_end_minus")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("trim_end_minus")
             ) { Text("-1s") }
             OutlinedButton(
                 onClick = {
@@ -291,7 +294,7 @@ private fun TrimSheetBody(
                     onOptionsChange(options.copy(trimStartSeconds = curStart, trimEndSeconds = next))
                 },
                 shape = CircleShape,
-                modifier = Modifier.height(48.dp).testTag("trim_end_plus")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("trim_end_plus")
             ) { Text("+1s") }
         }
     }
@@ -328,7 +331,7 @@ private fun TrimSheetBody(
             },
             shape = CircleShape,
             border = clipMintCardBorder(),
-            modifier = Modifier.height(48.dp)
+            modifier = Modifier.heightIn(min = 48.dp)
         ) {
             Text("Reset")
         }
@@ -337,7 +340,7 @@ private fun TrimSheetBody(
             enabled = !isRendering,
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("trim_apply_recut_button")
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("trim_apply_recut_button")
         ) {
             if (isRendering) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
@@ -374,15 +377,16 @@ private fun CaptionsSheetBody(
     }
 
     Text("Font", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        item {
-            ClipMintPillChip(
-                selected = options.captionFont.isBlank(),
-                onClick = { onOptionsChange(options.copy(captionFont = "")) },
-                label = { Text("Preset default") }
-            )
-        }
-        items(MediaLibraryManager.BUILT_IN_FONTS) { font ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        ClipMintPillChip(
+            selected = options.captionFont.isBlank(),
+            onClick = { onOptionsChange(options.copy(captionFont = "")) },
+            label = { Text("Preset default") }
+        )
+        MediaLibraryManager.BUILT_IN_FONTS.forEach { font ->
             ClipMintPillChip(
                 selected = options.captionFont == font,
                 onClick = { onOptionsChange(options.copy(captionFont = font)) },
@@ -392,8 +396,11 @@ private fun CaptionsSheetBody(
     }
 
     Text("Spoken word color", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(MediaLibraryManager.SPOKEN_WORD_COLORS) { (hex, label) ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        MediaLibraryManager.SPOKEN_WORD_COLORS.forEach { (hex, label) ->
             SheetColorChip(hex, label, options.spokenWordColor.equals(hex, true)) {
                 onOptionsChange(options.copy(spokenWordColor = hex))
             }
@@ -401,8 +408,11 @@ private fun CaptionsSheetBody(
     }
 
     Text("Other words color", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(MediaLibraryManager.OTHER_WORD_COLORS) { (hex, label) ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        MediaLibraryManager.OTHER_WORD_COLORS.forEach { (hex, label) ->
             SheetColorChip(hex, label, options.otherWordsColor.equals(hex, true)) {
                 onOptionsChange(options.copy(otherWordsColor = hex))
             }
@@ -493,7 +503,7 @@ private fun CaptionsSheetBody(
             },
             shape = CircleShape,
             border = clipMintCardBorder(),
-            modifier = Modifier.height(48.dp).testTag("captions_reset_button")
+            modifier = Modifier.heightIn(min = 48.dp).testTag("captions_reset_button")
         ) {
             Text("Reset")
         }
@@ -507,7 +517,7 @@ private fun CaptionsSheetBody(
             enabled = !isRendering,
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("captions_burn_again_button")
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("captions_burn_again_button")
         ) {
             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
@@ -733,7 +743,7 @@ private fun FrameSheetBody(
             }
         },
         shape = CircleShape,
-        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("frame_use_all_run_button")
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("frame_use_all_run_button")
     ) {
         Text("Use for all clips in this run", fontWeight = FontWeight.SemiBold)
     }
@@ -756,7 +766,7 @@ private fun FrameSheetBody(
             },
             shape = CircleShape,
             border = clipMintCardBorder(),
-            modifier = Modifier.height(48.dp).testTag("frame_back_to_auto_button")
+            modifier = Modifier.heightIn(min = 48.dp).testTag("frame_back_to_auto_button")
         ) {
             Text("Back to auto")
         }
@@ -765,7 +775,7 @@ private fun FrameSheetBody(
             enabled = !isRendering,
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("frame_apply_button")
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("frame_apply_button")
         ) {
             Text("Apply & re-render", fontWeight = FontWeight.Bold)
         }
@@ -843,7 +853,7 @@ private fun TextSheetBody(
         enabled = !isRendering,
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("text_apply_button")
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("text_apply_button")
     ) {
         Text("Apply & re-render", fontWeight = FontWeight.Bold)
     }
@@ -859,7 +869,7 @@ private fun ZoomSheetBody(
     onApply: (ClipEditOptions) -> Unit
 ) {
     val clipLen = (clip.endSeconds - clip.startSeconds).coerceAtLeast(2.0)
-    var pickSec by remember { mutableFloatStateOf((clipLen * 0.35).toFloat().coerceIn(0f, clipLen.toFloat())) }
+    var pickSec by rememberSaveable { mutableFloatStateOf((clipLen * 0.35).toFloat().coerceIn(0f, clipLen.toFloat())) }
 
     SheetSwitchRow(
         title = "Auto punch-ins on emphasised lines",
@@ -891,7 +901,7 @@ private fun ZoomSheetBody(
         },
         shape = CircleShape,
         border = clipMintCardBorder(),
-        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("zoom_add_button")
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("zoom_add_button")
     ) {
         Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
@@ -935,7 +945,7 @@ private fun ZoomSheetBody(
         enabled = !isRendering,
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("zoom_apply_button")
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("zoom_apply_button")
     ) {
         Text("Apply & re-render", fontWeight = FontWeight.Bold)
     }
@@ -1003,8 +1013,11 @@ private fun ReactSheetBody(
         }
     )
 
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(MediaLibraryManager.REACTION_PRESETS.filter { it.emoji.isNotEmpty() }) { preset ->
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        MediaLibraryManager.REACTION_PRESETS.filter { it.emoji.isNotEmpty() }.forEach { preset ->
             ClipMintPillChip(
                 selected = options.reactionEmoji == preset.emoji && options.reactionImagePath.isNullOrBlank(),
                 onClick = {
@@ -1026,7 +1039,7 @@ private fun ReactSheetBody(
             onClick = { reactionPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             shape = CircleShape,
             border = clipMintCardBorder(),
-            modifier = Modifier.weight(1f).height(48.dp)
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
         ) {
             Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
@@ -1062,7 +1075,7 @@ private fun ReactSheetBody(
         onClick = { musicFolderPicker.launch(null) },
         shape = CircleShape,
         border = clipMintCardBorder(),
-        modifier = Modifier.fillMaxWidth().height(48.dp)
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
     ) {
         Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
@@ -1107,7 +1120,7 @@ private fun ReactSheetBody(
                 onClick = { onFetchBRoll(options.bRollQuery) },
                 enabled = !isFetchingBRoll && options.bRollQuery.isNotBlank() && hasStockKeys,
                 shape = CircleShape,
-                modifier = Modifier.height(48.dp)
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 if (isFetchingBRoll) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 else Icon(Icons.Filled.Search, contentDescription = "Fetch B-roll")
@@ -1123,7 +1136,7 @@ private fun ReactSheetBody(
         enabled = !isRendering,
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("react_apply_button")
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("react_apply_button")
     ) {
         Text("Apply & re-render", fontWeight = FontWeight.Bold)
     }

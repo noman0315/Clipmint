@@ -285,14 +285,15 @@ fun CreatePreviewCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Live preview",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
                 Surface(
                     shape = CircleShape,
@@ -303,33 +304,43 @@ fun CreatePreviewCard(
                         text = "$effectiveAspectRatio • ${outW}×${outH}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            // Phone-shaped preview frame
-            val maxFrameWidth = when (effectiveAspectRatio) {
-                "16:9" -> 288.dp
-                "1:1" -> 228.dp
-                "4:5" -> 212.dp
-                else -> 196.dp
+            // Phone-shaped preview frame scaled safely to fit available width & height while keeping ratio
+            val desiredMaxFrameWidth = when (effectiveAspectRatio) {
+                "16:9" -> 320.dp
+                "1:1" -> 240.dp
+                "4:5" -> 224.dp
+                else -> 210.dp
             }
             val frameCorner = if (effectiveAspectRatio == "16:9") 14.dp else 24.dp
 
-            Box(
-                modifier = Modifier
-                    .widthIn(max = maxFrameWidth)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(frameCorner))
-                    .background(Color(0xFF0A0A0A))
-                    .border(
-                        width = 3.dp,
-                        color = MaterialTheme.colorScheme.outline,
-                        shape = RoundedCornerShape(frameCorner)
-                    )
-                    .padding(4.dp)
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
             ) {
+                val maxHeightCap = 360.dp
+                val maxWidthForHeight = (maxHeightCap * frameRatio)
+                val boundedWidth = minOf(maxWidth, desiredMaxFrameWidth, maxWidthForHeight)
+                    .coerceAtLeast(120.dp)
+
+                Box(
+                    modifier = Modifier
+                        .width(boundedWidth)
+                        .clip(RoundedCornerShape(frameCorner))
+                        .background(Color(0xFF0A0A0A))
+                        .border(
+                            width = 3.dp,
+                            color = MaterialTheme.colorScheme.outline,
+                            shape = RoundedCornerShape(frameCorner)
+                        )
+                        .padding(4.dp)
+                ) {
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -626,6 +637,7 @@ fun CreatePreviewCard(
                             )
                         }
                     }
+                }
                 }
             }
 

@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -33,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,8 +56,8 @@ fun YouTubeSignInScreen(
     onBack: () -> Unit
 ) {
     var loadProgress by remember { mutableIntStateOf(0) }
-    var statusMessage by remember { mutableStateOf("Sign in to YouTube below, then tap Save cookies.") }
-    var saving by remember { mutableStateOf(false) }
+    var statusMessage by rememberSaveable { mutableStateOf("Sign in to YouTube below, then tap Save cookies.") }
+    var saving by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -75,6 +78,8 @@ fun YouTubeSignInScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -106,7 +111,7 @@ fun YouTubeSignInScreen(
                             enabled = !saving,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("yt_signin_save_cookies_button")
                         ) {
                             Icon(Icons.Filled.Check, contentDescription = null)

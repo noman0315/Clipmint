@@ -12,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -90,6 +92,7 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClipGridCard(
     clip: ClipEntity,
@@ -428,19 +431,25 @@ fun ClipGridCard(
                     Button(
                         onClick = { onPlayClip(clip) },
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AccentRed,
                             contentColor = Color.White
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("clip_play_${clip.id}")
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Play / Edit", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(
+                            "Play / Edit",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 } else {
                     OutlinedButton(
@@ -448,10 +457,10 @@ fun ClipGridCard(
                         enabled = !anyRendering,
                         shape = RoundedCornerShape(10.dp),
                         border = clipMintCardBorder(),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("clip_render_${clip.id}")
                     ) {
                         if (isThisRendering) {
@@ -467,21 +476,22 @@ fun ClipGridCard(
                             if (isThisRendering) "Rendering..." else "Render",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                // Secondary actions row: Boost, Save, Share, Delete
-                Row(
+                // Secondary actions wrap cleanly with guaranteed >= 48dp touch targets
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     IconButton(
                         onClick = { onBoostClip(clip) },
                         modifier = Modifier
-                            .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .testTag("clip_boost_${clip.id}")
                     ) {
                         Icon(
@@ -499,7 +509,7 @@ fun ClipGridCard(
                                 }
                             },
                             modifier = Modifier
-                                .weight(1f)
+                                .minimumInteractiveComponentSize()
                                 .testTag("clip_save_${clip.id}")
                         ) {
                             Icon(
@@ -514,7 +524,7 @@ fun ClipGridCard(
                                 context.startActivity(Intent.createChooser(intent, "Share clip"))
                             },
                             modifier = Modifier
-                                .weight(1f)
+                                .minimumInteractiveComponentSize()
                                 .testTag("clip_share_${clip.id}")
                         ) {
                             Icon(
@@ -527,7 +537,7 @@ fun ClipGridCard(
                     IconButton(
                         onClick = { onDeleteClip(clip) },
                         modifier = Modifier
-                            .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .testTag("clip_delete_${clip.id}")
                     ) {
                         Icon(
@@ -592,14 +602,13 @@ private fun MiniCopyRow(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier
             .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .heightIn(min = 36.dp)
+            .heightIn(min = 48.dp)
             .testTag(testTag)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -615,7 +624,7 @@ private fun MiniCopyRow(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
