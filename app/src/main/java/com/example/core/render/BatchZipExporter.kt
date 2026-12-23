@@ -296,7 +296,7 @@ object BatchZipExporter {
         appendLine("Layout: ${clip.layout}")
     }.trimEnd() + "\n"
 
-    private fun buildSmartHashtags(title: String, reason: String, layout: String): List<String> {
+    internal fun buildSmartHashtags(title: String, reason: String, layout: String): List<String> {
         val tags = linkedSetOf<String>()
         val sourceWords = "$title $reason"
             .lowercase(Locale.US)

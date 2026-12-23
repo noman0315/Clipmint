@@ -18,30 +18,27 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.MovieCreation
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RocketLaunch
-import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -58,11 +56,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.core.ranking.HighlightRanker
-import com.example.core.ranking.PromptParser
 import com.example.core.render.BatchZipExporter
-import com.example.core.render.ClipRenderer
 import com.example.data.local.ClipEntity
+import com.example.data.local.ClipRunEntity
 import com.example.ui.theme.AccentRed
 import com.example.ui.theme.ClipMintBrandHeader
 import com.example.ui.theme.ClipMintCardShape
@@ -70,16 +66,48 @@ import com.example.ui.theme.ClipMintInputShape
 import com.example.ui.theme.ClipMintPillChip
 import com.example.ui.theme.StatusErr
 import com.example.ui.theme.StatusOk
-import com.example.ui.theme.StatusWarn
 import com.example.ui.theme.clipMintCardBorder
 import com.example.ui.theme.clipMintCardColors
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 private enum class ClipSortMode(val label: String) {
     RANKED("Ranked"),
-    HOOK("Best hook"),
-    ENERGY("Energy"),
-    SHORTEST("Shortest")
+    HOOK("Strongest hook"),
+    ENERGY("Most energy"),
+    SHORTEST("Shortest first")
+}
+
+private enum class ClipDateFilter(val label: String) {
+    ANY_TIME("Any time"),
+    TODAY("Today"),
+    THIS_WEEK("This week"),
+    THIS_MONTH("This month")
+}
+
+private data class RunClipGroup(
+    val runId: Long,
+    val title: String,
+    val createdAtMillis: Long,
+    val clips: List<ClipEntity>,
+    val renderedClips: List<ClipEntity>
+)
+
+private fun startOfDayMillis(): Long {
+    return Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
+
+private fun formatRunDate(millis: Long): String {
+    if (millis <= 0L) return ""
+    return SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(millis))
 }
 
 @Composable
@@ -97,24 +125,107 @@ fun ClipsScreen(
     batchZipInProgress: Boolean = false,
     batchZipMessage: String? = null,
     lastBatchZipFile: File? = null,
-    onDownloadAllZip: (List<ClipEntity>) -> Unit = {}
+    onDownloadAllZip: (List<ClipEntity>) -> Unit = {},
+    runs: List<ClipRunEntity> = emptyList(),
+    onDeleteRun: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
+    var dateFilter by remember { mutableStateOf(ClipDateFilter.ANY_TIME) }
     var sortMode by remember { mutableStateOf(ClipSortMode.RANKED) }
+    var pendingDeleteRun by remember { mutableStateOf<RunClipGroup?>(null) }
 
-    val filtered = remember(clips, searchQuery, sortMode) {
+    val runsById = remember(runs) { runs.associateBy { it.id } }
+
+    val groupedRuns = remember(clips, runsById, searchQuery, dateFilter, sortMode) {
+        val now = System.currentTimeMillis()
+        val cutoffMillis = when (dateFilter) {
+            ClipDateFilter.ANY_TIME -> 0L
+            ClipDateFilter.TODAY -> startOfDayMillis()
+            ClipDateFilter.THIS_WEEK -> now - 7L * 24L * 60L * 60L * 1000L
+            ClipDateFilter.THIS_MONTH -> now - 30L * 24L * 60L * 60L * 1000L
+        }
         val q = searchQuery.trim().lowercase()
-        val matched = if (q.isEmpty()) clips
-        else clips.filter {
-            it.title.lowercase().contains(q) || it.reason.lowercase().contains(q)
+
+        val filteredClips = clips.filter { clip ->
+            val run = runsById[clip.runId]
+            val itemDate = run?.createdAtMillis ?: clip.createdAtMillis
+            val matchesDate = itemDate >= cutoffMillis
+            val matchesQuery = if (q.isEmpty()) true else {
+                clip.title.lowercase().contains(q) ||
+                    clip.reason.lowercase().contains(q) ||
+                    (run?.title?.lowercase()?.contains(q) == true)
+            }
+            matchesDate && matchesQuery
         }
-        when (sortMode) {
-            ClipSortMode.RANKED -> matched.sortedByDescending { it.finalScore }
-            ClipSortMode.HOOK -> matched.sortedByDescending { it.hookScore }
-            ClipSortMode.ENERGY -> matched.sortedByDescending { it.energyScore }
-            ClipSortMode.SHORTEST -> matched.sortedBy { it.endSeconds - it.startSeconds }
+
+        val sortedClips: (List<ClipEntity>) -> List<ClipEntity> = { list ->
+            when (sortMode) {
+                ClipSortMode.RANKED -> list.sortedWith(compareByDescending<ClipEntity> { it.finalScore }.thenBy { it.rank })
+                ClipSortMode.HOOK -> list.sortedWith(compareByDescending<ClipEntity> { it.hookScore }.thenByDescending { it.finalScore })
+                ClipSortMode.ENERGY -> list.sortedWith(compareByDescending<ClipEntity> { it.energyScore }.thenByDescending { it.finalScore })
+                ClipSortMode.SHORTEST -> list.sortedWith(compareBy<ClipEntity> { it.endSeconds - it.startSeconds }.thenByDescending { it.finalScore })
+            }
         }
+
+        filteredClips
+            .groupBy { it.runId }
+            .map { (runId, runClips) ->
+                val run = runsById[runId]
+                val ordered = sortedClips(runClips)
+                val rendered = ordered.filter {
+                    it.filePath.isNotBlank() && File(it.filePath).let { f -> f.exists() && f.length() > 0L }
+                }.sortedBy { it.rank }
+                RunClipGroup(
+                    runId = runId,
+                    title = run?.title?.takeIf { it.isNotBlank() } ?: "Run #$runId",
+                    createdAtMillis = run?.createdAtMillis ?: runClips.maxOfOrNull { it.createdAtMillis } ?: 0L,
+                    clips = ordered,
+                    renderedClips = rendered
+                )
+            }
+            .sortedByDescending { it.createdAtMillis }
+    }
+
+    val totalMatchedClips = remember(groupedRuns) { groupedRuns.sumOf { it.clips.size } }
+    val pendingCount = remember(clips) {
+        clips.count { it.filePath.isBlank() || !File(it.filePath).exists() }
+    }
+    val allRenderedClips = remember(clips) {
+        clips.filter { it.filePath.isNotBlank() && File(it.filePath).exists() }
+            .sortedWith(compareByDescending<ClipEntity> { it.createdAtMillis }.thenBy { it.rank })
+    }
+
+    pendingDeleteRun?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRun = null },
+            title = { Text("Delete run?") },
+            text = {
+                Text(
+                    "This will permanently delete \"${target.title}\" and all ${target.clips.size} clip(s) from this run."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteRun(target.runId)
+                        pendingDeleteRun = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StatusErr,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_run_button")
+                ) {
+                    Text("Delete run")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteRun = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (clips.isEmpty()) {
@@ -129,13 +240,13 @@ fun ClipsScreen(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.VideoLibrary,
-                    contentDescription = "Your Clips",
-                    tint = MaterialTheme.colorScheme.primary,
+                    contentDescription = "Your clips",
+                    tint = AccentRed,
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -145,16 +256,16 @@ fun ClipsScreen(
                 modifier = Modifier.padding(top = 16.dp)
             )
             Text(
-                text = "Rank highlights from a transcript in Create to see scored clips here.",
+                text = "Rank highlights from a video in Create to see scored clips grouped by run here.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 8.dp)
             )
             Text(
-                text = "$runCount runs saved",
+                text = "$runCount run(s) saved",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.padding(top = 14.dp)
             )
         }
@@ -162,11 +273,14 @@ fun ClipsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("clips_list"),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        // Header + Search + Date filters + Sort chips + Top batch actions
+        item(key = "header_controls") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ClipMintBrandHeader(
                     modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
@@ -176,43 +290,71 @@ fun ClipsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "Your clips", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "${filtered.size} clip(s)",
+                        text = "Your clips",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${groupedRuns.size} run(s) • $totalMatchedClips clip(s)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+
+                // Search box
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    placeholder = { Text("Search clips...") },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    placeholder = { Text("Search clips or video titles...") },
                     singleLine = true,
                     shape = ClipMintInputShape,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("clips_search_input")
                 )
-                // Single-row swipeable pill sort chips
+
+                // Date filter pill chips: Any time, Today, This week, This month
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ClipDateFilter.entries) { filter ->
+                        ClipMintPillChip(
+                            selected = dateFilter == filter,
+                            onClick = { dateFilter = filter },
+                            label = { Text(filter.label) },
+                            modifier = Modifier.testTag("clips_filter_${filter.name.lowercase()}")
+                        )
+                    }
+                }
+
+                // Sort pill chips: Ranked, Strongest hook, Most energy, Shortest first
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(ClipSortMode.entries) { mode ->
                         ClipMintPillChip(
                             selected = sortMode == mode,
                             onClick = { sortMode = mode },
-                            label = { Text(mode.label) }
+                            label = { Text(mode.label) },
+                            modifier = Modifier.testTag("clips_sort_${mode.name.lowercase()}")
                         )
                     }
                 }
-                val pendingCount = remember(clips) {
-                    clips.count { it.filePath.isBlank() || !File(it.filePath).exists() }
-                }
-                val renderedClips = remember(clips) {
-                    clips.filter { it.filePath.isNotBlank() && File(it.filePath).exists() }
-                        .sortedBy { it.rank }
-                }
+
                 if (pendingCount > 0) {
                     Button(
                         onClick = onRenderAllPending,
                         enabled = renderingClipId == null,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AccentRed,
+                            contentColor = Color.White
+                        ),
+                        shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -226,15 +368,17 @@ fun ClipsScreen(
                         )
                     }
                 }
-                if (renderedClips.isNotEmpty()) {
+
+                if (allRenderedClips.isNotEmpty()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         FilledTonalButton(
-                            onClick = { onDownloadAllZip(renderedClips) },
+                            onClick = { onDownloadAllZip(allRenderedClips) },
                             enabled = !batchZipInProgress,
+                            shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -255,7 +399,9 @@ fun ClipsScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 if (batchZipInProgress) "Creating ZIP..."
-                                else "Download all (${renderedClips.size}) • ZIP + .txt"
+                                else "Download all (${allRenderedClips.size}) • ZIP",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (lastBatchZipFile != null && lastBatchZipFile.exists() && !batchZipInProgress) {
@@ -265,7 +411,7 @@ fun ClipsScreen(
                                         val intent = BatchZipExporter.buildZipShareIntent(
                                             context = context,
                                             zipFile = lastBatchZipFile,
-                                            title = "ClipMint batch (${renderedClips.size} clips)"
+                                            title = "ClipMint batch (${allRenderedClips.size} clips)"
                                         )
                                         context.startActivity(
                                             android.content.Intent.createChooser(intent, "Share clips ZIP")
@@ -274,6 +420,8 @@ fun ClipsScreen(
                                         Toast.makeText(context, "Could not share ZIP.", Toast.LENGTH_SHORT).show()
                                     }
                                 },
+                                shape = CircleShape,
+                                border = clipMintCardBorder(),
                                 modifier = Modifier
                                     .height(48.dp)
                                     .testTag("clips_share_zip_button")
@@ -287,6 +435,7 @@ fun ClipsScreen(
                         }
                     }
                 }
+
                 if (batchZipMessage != null) {
                     Text(
                         text = batchZipMessage,
@@ -299,224 +448,173 @@ fun ClipsScreen(
             }
         }
 
-        items(filtered, key = { it.id }) { clip ->
-            val file = remember(clip.filePath) { File(clip.filePath) }
-            val isRendered = clip.filePath.isNotBlank() && file.exists()
-            val isThisRendering = renderingClipId == clip.id
-            val grade = HighlightRanker.gradeForScore(clip.finalScore)
-            val gradeColor = when {
-                clip.finalScore >= 85 -> StatusOk
-                clip.finalScore >= 70 -> MaterialTheme.colorScheme.primary
-                clip.finalScore >= 55 -> StatusWarn
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = clipMintCardColors(),
-                border = clipMintCardBorder(),
-                shape = ClipMintCardShape
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+        if (groupedRuns.isEmpty()) {
+            item(key = "no_matches") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = clipMintCardColors(),
+                    border = clipMintCardBorder(),
+                    shape = ClipMintCardShape
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(AccentRed)
-                                    .padding(horizontal = 9.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = "#${clip.rank}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = androidx.compose.ui.graphics.Color.White
-                                )
-                            }
-                            Text(
-                                text = grade,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = gradeColor
-                            )
-                        }
                         Text(
-                            text = "${clip.finalScore}/100",
+                            text = "No matching clips",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                            fontWeight = FontWeight.SemiBold
                         )
-                    }
-
-                    Text(
-                        text = clip.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Text(
-                        text = "${PromptParser.formatSeconds(clip.startSeconds)}–${PromptParser.formatSeconds(clip.endSeconds)} (${(clip.endSeconds - clip.startSeconds).toInt()}s)" +
-                            if (isRendered) " • ${clip.layout}" else " • Not rendered",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isRendered) StatusOk else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Text(
-                        text = clip.reason,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    // Compact 2x2 score grid optimized for phone height
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CompactScoreBar("Hook", clip.hookScore, Modifier.weight(1f))
-                        CompactScoreBar("Moment", clip.momentScore, Modifier.weight(1f))
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CompactScoreBar("Energy", clip.energyScore, Modifier.weight(1f))
-                        CompactScoreBar("Pace", clip.paceScore, Modifier.weight(1f))
-                    }
-
-                    if (isThisRendering && !renderMessage.isNullOrBlank()) {
                         Text(
-                            text = renderMessage,
+                            text = "Try clearing your search or choosing a wider date filter.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isRendered) {
-                            Button(
-                                onClick = { onPlayClip(clip) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("clip_play_${clip.id}")
-                            ) {
-                                Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Edit / Play")
+                        TextButton(
+                            onClick = {
+                                searchQuery = ""
+                                dateFilter = ClipDateFilter.ANY_TIME
                             }
-                            IconButton(
-                                onClick = { onBoostClip(clip) },
-                                modifier = Modifier.testTag("clip_boost_${clip.id}")
-                            ) {
-                                Icon(
-                                    Icons.Filled.RocketLaunch,
-                                    contentDescription = "Boost & Post",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    onSaveToGallery(clip) { msg ->
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Filled.SaveAlt, contentDescription = "Save to Movies/ClipMint")
-                            }
-                            IconButton(
-                                onClick = {
-                                    val intent = ClipRenderer.buildShareIntent(context, file, clip.title)
-                                    context.startActivity(
-                                        android.content.Intent.createChooser(intent, "Share clip")
-                                    )
-                                }
-                            ) {
-                                Icon(Icons.Filled.Share, contentDescription = "Share clip")
-                            }
-                        } else {
-                            Button(
-                                onClick = { onRenderClip(clip) },
-                                enabled = renderingClipId == null,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("clip_render_${clip.id}")
-                            ) {
-                                if (isThisRendering) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                } else {
-                                    Icon(Icons.Filled.MovieCreation, null, modifier = Modifier.size(18.dp))
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (isThisRendering) "Rendering..." else "Render clip")
-                            }
-                            IconButton(
-                                onClick = { onBoostClip(clip) },
-                                modifier = Modifier.testTag("clip_boost_${clip.id}")
-                            ) {
-                                Icon(
-                                    Icons.Filled.RocketLaunch,
-                                    contentDescription = "Boost & Post",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        IconButton(onClick = { onDeleteClip(clip) }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete clip", tint = StatusErr)
+                        ) {
+                            Text("Reset filters")
                         }
                     }
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun CompactScoreBar(label: String, value: Int, modifier: Modifier = Modifier) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "$value",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold
-            )
+        // Grouped by run: header card + 2-column grid rows
+        groupedRuns.forEach { group ->
+            item(key = "run_header_${group.runId}") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .testTag("run_header_${group.runId}"),
+                    colors = clipMintCardColors(),
+                    border = clipMintCardBorder(),
+                    shape = ClipMintCardShape
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = group.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val dateText = formatRunDate(group.createdAtMillis)
+                        Text(
+                            text = buildString {
+                                append("${group.clips.size} clip(s)")
+                                if (group.renderedClips.isNotEmpty() && group.renderedClips.size < group.clips.size) {
+                                    append(" (${group.renderedClips.size} ready)")
+                                }
+                                if (dateText.isNotBlank()) {
+                                    append(" • $dateText")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (group.renderedClips.isNotEmpty()) {
+                                        onDownloadAllZip(group.renderedClips)
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Render at least one clip in this run first.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                enabled = !batchZipInProgress && group.renderedClips.isNotEmpty(),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("run_zip_${group.runId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.FolderZip,
+                                    contentDescription = "Download run ZIP",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (group.renderedClips.isNotEmpty()) "ZIP (${group.renderedClips.size})" else "ZIP",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { pendingDeleteRun = group },
+                                shape = CircleShape,
+                                border = clipMintCardBorder(),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusErr),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("run_delete_${group.runId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = "Delete run",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Delete run", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            val rows = group.clips.chunked(2)
+            items(
+                items = rows,
+                key = { row -> "run_${group.runId}_row_${row.joinToString("_") { it.id.toString() }}" }
+            ) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    pair.forEach { clip ->
+                        ClipGridCard(
+                            clip = clip,
+                            isThisRendering = renderingClipId == clip.id,
+                            anyRendering = renderingClipId != null,
+                            renderMessage = renderMessage,
+                            onRenderClip = onRenderClip,
+                            onPlayClip = onPlayClip,
+                            onBoostClip = onBoostClip,
+                            onSaveToGallery = onSaveToGallery,
+                            onDeleteClip = onDeleteClip,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (pair.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
         }
-        LinearProgressIndicator(
-            progress = { (value / 100f).coerceIn(0f, 1f) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(5.dp)
-                .clip(RoundedCornerShape(4.dp))
-        )
+
+        item(key = "bottom_pad") {
+            Spacer(Modifier.height(10.dp))
+        }
     }
 }

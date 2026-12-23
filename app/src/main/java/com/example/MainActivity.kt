@@ -323,7 +323,9 @@ class MainActivity : ComponentActivity() {
                                                     android.widget.Toast.LENGTH_LONG
                                                 ).show()
                                             }
-                                        }
+                                        },
+                                        runs = runs,
+                                        onDeleteRun = viewModel::deleteRun
                                     )
                                 }
                                 composable(Routes.PLAYER) {

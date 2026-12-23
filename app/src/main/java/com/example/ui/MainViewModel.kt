@@ -1116,7 +1116,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (clip.filePath.isNotBlank()) {
                 try { File(clip.filePath).delete() } catch (_: Exception) {}
             }
+            com.example.core.render.ClipThumbnailLoader.evictForClip(getApplication(), clip.id)
             app.database.clipDao().deleteClip(clip)
+        }
+    }
+
+    fun deleteRun(runId: Long) {
+        viewModelScope.launch {
+            val runClips = clips.value.filter { it.runId == runId }
+            runClips.forEach { clip ->
+                if (clip.filePath.isNotBlank()) {
+                    try { File(clip.filePath).delete() } catch (_: Exception) {}
+                }
+                com.example.core.render.ClipThumbnailLoader.evictForClip(getApplication(), clip.id)
+                app.database.clipDao().deleteClip(clip)
+            }
+            val runDir = Phase2PipelineRunner.getRunDir(getApplication(), runId)
+            try {
+                if (runDir.exists()) runDir.deleteRecursively()
+            } catch (_: Exception) {}
+            val runEntity = runs.value.firstOrNull { it.id == runId }
+            if (runEntity != null) {
+                app.database.clipRunDao().deleteRun(runEntity)
+            }
         }
     }
 
