@@ -348,20 +348,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             ((idx.toDouble() / savedEntities.size.coerceAtLeast(1)) * 100).toInt()
                         )
 
-                        val opts = (defaultEditOptions ?: com.example.data.model.ClipEditOptions(
-                            captionPreset = defaultPreset,
+                        val baseDefaults = defaultEditOptions ?: com.example.data.local.EditDefaultsStore.load(appCtx)
+                            .toClipEditOptions(
+                                aspectRatio = aspectRatio,
+                                isStreamContent = explicitKind.equals("stream", ignoreCase = true),
+                                hasStockKeys = settings.value.pexelsKey.isNotBlank() || settings.value.pixabayKey.isNotBlank(),
+                                resolvedLogoPath = com.example.core.render.MediaLibraryManager.listLogos(appCtx).firstOrNull()?.absolutePath
+                            )
+                        val isStream = explicitKind.equals("stream", ignoreCase = true) ||
+                            baseDefaults.isStreamContent ||
+                            baseDefaults.layoutMode == "stacked"
+                        var opts = baseDefaults.copy(
                             aspectRatio = aspectRatio,
-                            logoCorner = defaultCorner,
-                            cutPauses = true,
-                            punchIns = true,
-                            showEmojis = true,
-                            addSfx = true,
-                            useCustomSfxAuto = true,
-                            musicLevel = "medium"
-                        )).copy(
-                            aspectRatio = aspectRatio,
-                            logoCorner = defaultCorner
+                            logoCorner = baseDefaults.logoCorner.ifBlank { defaultCorner },
+                            isStreamContent = isStream,
+                            bRollPath = if (isStream) null else baseDefaults.bRollPath
                         )
+
+                        // Auto-fetch real stock B-roll only when ON, not a stream video, and a Pexels/Pixabay key exists
+                        if (opts.autoBRoll && !isStream && opts.bRollPath.isNullOrBlank() &&
+                            (settings.value.pexelsKey.isNotBlank() || settings.value.pixabayKey.isNotBlank())
+                        ) {
+                            val bQuery = opts.bRollQuery.ifBlank {
+                                com.example.core.render.AutoEditPlanner.deriveBRollQuery(clip.title)
+                            }
+                            _renderMessage.value = "Clip ${idx + 1}/${savedEntities.size}: Fetching stock B-roll ($bQuery)..."
+                            val bRes = com.example.core.render.BRollFetcher.fetchBRoll(
+                                query = bQuery,
+                                destDir = clipsOutDir,
+                                pexelsKey = settings.value.pexelsKey,
+                                pixabayKey = settings.value.pixabayKey
+                            )
+                            bRes.onSuccess { fetched ->
+                                opts = opts.copy(bRollQuery = bQuery, bRollPath = fetched.file.absolutePath)
+                            }
+                        }
                         com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, clip.id, opts)
 
                         // Slice words to this clip only to avoid passing thousands of words into FFmpeg/ASS

@@ -99,6 +99,9 @@ object AssCaptionGenerator {
         emojiEnabled: Boolean = false,
         wordOverrides: Map<Int, String> = emptyMap(),
         reactionEmoji: String = "",
+        reactionStartSec: Double = 0.0,
+        reactionDurationSec: Double? = null,
+        timeOffsetSec: Double = 0.0,
         keptSegments: List<TimeWindow>? = null
     ): String {
         val preset = PRESETS[presetId.lowercase()] ?: PRESETS.getValue("bold")
@@ -152,23 +155,30 @@ object AssCaptionGenerator {
         sb.appendLine("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text")
 
         // Optional persistent title or 2.6s hook line
+        val totalTimelineDuration = effectiveDuration + timeOffsetSec.coerceAtLeast(0.0)
         val titleText = persistentTitle?.trim()?.take(90)?.takeIf { it.isNotEmpty() }
         val hookText = hookLine?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
         if (titleText != null) {
             sb.appendLine(
-                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(effectiveDuration)},Title,,0,0,0,,${escapeAss(titleText)}"
+                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(totalTimelineDuration)},Title,,0,0,0,,${escapeAss(titleText)}"
             )
         } else if (hookText != null) {
-            val hookEnd = minOf(2.6, effectiveDuration)
+            val hookEnd = minOf(2.6, totalTimelineDuration)
             sb.appendLine(
                 "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(hookEnd)},Title,,0,0,0,,${escapeAss(hookText)}"
             )
         }
 
-        // Optional reaction emoji badge
+        // Optional reaction emoji badge (timed on big moment if reactionDurationSec != null)
         if (reactionEmoji.isNotBlank()) {
+            val rStart = (reactionStartSec + timeOffsetSec).coerceIn(0.0, (totalTimelineDuration - 0.3).coerceAtLeast(0.0))
+            val rEnd = if (reactionDurationSec != null && reactionDurationSec > 0.0) {
+                (rStart + reactionDurationSec).coerceAtMost(totalTimelineDuration)
+            } else {
+                totalTimelineDuration
+            }
             sb.appendLine(
-                "Dialogue: 2,${formatAssTime(0.0)},${formatAssTime(effectiveDuration)},Reaction,,0,0,0,,${escapeAss(reactionEmoji)}"
+                "Dialogue: 2,${formatAssTime(rStart)},${formatAssTime(rEnd)},Reaction,,0,0,0,,${escapeAss(reactionEmoji)}"
             )
         }
 
@@ -248,7 +258,7 @@ object AssCaptionGenerator {
                     }
                 }
                 sb.appendLine(
-                    "Dialogue: 0,${formatAssTime(activeWord.start)},${formatAssTime(endT)},Default,,0,0,0,,$lineText"
+                    "Dialogue: 0,${formatAssTime(activeWord.start + timeOffsetSec)},${formatAssTime(endT + timeOffsetSec)},Default,,0,0,0,,$lineText"
                 )
             }
         }

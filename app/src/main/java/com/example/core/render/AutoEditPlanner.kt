@@ -134,6 +134,80 @@ object AutoEditPlanner {
     }
 
     /**
+     * Prefers 1.14x punch-in zoom windows around emphasised words (exclamations,
+     * numbers, emoji keywords, or stressed terms), falling back to periodic windows.
+     */
+    fun buildPunchInWindowsForWords(
+        words: List<TranscriptWord>,
+        clipStartSeconds: Double,
+        clipDurationSeconds: Double,
+        effectiveDuration: Double,
+        keptSegments: List<TimeWindow>? = null
+    ): List<TimeWindow> {
+        if (effectiveDuration < 5.0) return emptyList()
+        if (words.isEmpty()) return buildPunchInWindows(effectiveDuration)
+
+        fun remapTime(relTime: Double): Double? {
+            if (keptSegments.isNullOrEmpty()) return relTime.coerceIn(0.0, effectiveDuration)
+            var acc = 0.0
+            for (seg in keptSegments) {
+                if (relTime >= seg.startSec && relTime <= seg.endSec) {
+                    return acc + (relTime - seg.startSec)
+                }
+                acc += (seg.endSec - seg.startSec)
+            }
+            return null
+        }
+
+        val candidates = mutableListOf<Double>()
+        for (w in words) {
+            val raw = w.word.trim()
+            if (raw.isBlank()) continue
+            val cleanAlpha = raw.replace(Regex("[^a-zA-Z]"), "")
+            val isEmphasis = raw.contains('!') ||
+                raw.contains('?') ||
+                (cleanAlpha.length >= 4 && cleanAlpha == cleanAlpha.uppercase()) ||
+                raw.any { it.isDigit() } ||
+                emojiForWord(raw) != null
+            if (!isEmphasis) continue
+            val relStart = (w.start - clipStartSeconds).coerceIn(0.0, clipDurationSeconds)
+            val mapped = remapTime(relStart) ?: continue
+            if (mapped >= 2.0 && mapped + 1.8 <= effectiveDuration) {
+                candidates.add(mapped)
+            }
+        }
+        val windows = mutableListOf<TimeWindow>()
+        var lastEnd = -10.0
+        for (t in candidates.sorted()) {
+            if (t < lastEnd + 3.2) continue
+            val start = (t - 0.15).coerceAtLeast(1.5)
+            val end = (start + 2.2).coerceAtMost(effectiveDuration)
+            if (end - start >= 1.2) {
+                windows.add(TimeWindow(start, end))
+                lastEnd = end
+            }
+            if (windows.size >= 6) break
+        }
+        return if (windows.isNotEmpty()) windows else buildPunchInWindows(effectiveDuration)
+    }
+
+    private val BROLL_STOP_WORDS = setOf(
+        "the", "and", "for", "with", "that", "this", "from", "have", "what", "when",
+        "where", "will", "your", "into", "about", "just", "like", "very", "how", "why",
+        "best", "top", "clip", "highlight", "moment", "most", "insane", "crazy", "viral"
+    )
+
+    fun deriveBRollQuery(title: String): String {
+        val tokens = title.lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 3 && it !in BROLL_STOP_WORDS }
+            .distinct()
+            .take(2)
+        return if (tokens.isNotEmpty()) tokens.joinToString(" ") else "lifestyle"
+    }
+
+    /**
      * Builds subtle SFX cues aligned with opener, punch-ins, and emoji hits.
      */
     fun buildSfxCues(

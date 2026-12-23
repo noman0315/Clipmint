@@ -63,6 +63,7 @@ object MediaLibraryManager {
     fun musicDir(context: Context): File = File(context.filesDir, "music_library").apply { mkdirs() }
     fun sfxDir(context: Context): File = File(context.filesDir, "sfx_library").apply { mkdirs() }
     fun reactionDir(context: Context): File = File(context.filesDir, "reaction_library").apply { mkdirs() }
+    fun logoDir(context: Context): File = File(context.filesDir, "logo_library").apply { mkdirs() }
 
     fun listMusicTracks(context: Context): List<File> =
         musicDir(context).listFiles()?.filter { it.isFile && it.extension.lowercase() in AUDIO_EXTS }
@@ -76,7 +77,12 @@ object MediaLibraryManager {
         reactionDir(context).listFiles()?.filter { it.isFile && it.extension.lowercase() in IMAGE_EXTS }
             ?.sortedBy { it.name.lowercase() } ?: emptyList()
 
+    fun listLogos(context: Context): List<File> =
+        logoDir(context).listFiles()?.filter { it.isFile && it.extension.lowercase() in IMAGE_EXTS }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+
     fun musicVolumeForLevel(level: String): Float = when (level.lowercase()) {
+        "off", "" -> 0f
         "low" -> 0.10f
         "high" -> 0.35f
         else -> 0.20f // medium
@@ -133,6 +139,11 @@ object MediaLibraryManager {
 
     fun importReactionToLibrary(context: Context, uri: Uri): File? {
         val dest = File(reactionDir(context), "react_${System.currentTimeMillis() % 100000}.png")
+        return if (copyUri(context, uri, dest)) dest else null
+    }
+
+    fun importLogoToLibrary(context: Context, uri: Uri): File? {
+        val dest = File(logoDir(context), "logo_${System.currentTimeMillis() % 100000}.png")
         return if (copyUri(context, uri, dest)) dest else null
     }
 

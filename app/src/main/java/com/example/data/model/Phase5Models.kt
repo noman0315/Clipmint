@@ -23,21 +23,26 @@ data class ClipEditOptions(
     val webcamBoxTop: Float = 0.02f,
     val hookLine: String = "",
     val persistentTitle: String = "",
-    val cutPauses: Boolean = false,
-    val cutFillers: Boolean = false,
-    val punchIns: Boolean = false,
-    val replayOpener: Boolean = false,
+    val showHookLine: Boolean = true,
+    val showPersistentTitle: Boolean = false,
+    val cutPauses: Boolean = true,
+    val cutFillers: Boolean = true,
+    val punchIns: Boolean = true,
+    val replayOpener: Boolean = true,
     val showEmojis: Boolean = false,
     val addSfx: Boolean = false,
-    val useCustomSfxAuto: Boolean = true,
+    val useCustomSfxAuto: Boolean = false,
     val logoPath: String? = null,
     val logoCorner: String = "top_right",
     val musicPath: String? = null,
-    val musicLevel: String = "medium", // "low", "medium", "high"
-    val musicVolume: Float = 0.20f,
+    val musicLevel: String = "off", // "off", "low", "medium", "high"
+    val musicVolume: Float = 0f,
     val duckMusic: Boolean = true,
+    val reactionOnBigMoment: Boolean = false,
     val reactionEmoji: String = "",
     val reactionImagePath: String? = null,
+    val autoBRoll: Boolean = false,
+    val isStreamContent: Boolean = false,
     val bRollQuery: String = "",
     val bRollPath: String? = null,
     val wordOverrides: Map<Int, String> = emptyMap()
@@ -59,6 +64,8 @@ data class ClipEditOptions(
         obj.put("webcamBoxTop", webcamBoxTop.toDouble())
         obj.put("hookLine", hookLine)
         obj.put("persistentTitle", persistentTitle)
+        obj.put("showHookLine", showHookLine)
+        obj.put("showPersistentTitle", showPersistentTitle)
         obj.put("cutPauses", cutPauses)
         obj.put("cutFillers", cutFillers)
         obj.put("punchIns", punchIns)
@@ -72,8 +79,11 @@ data class ClipEditOptions(
         obj.put("musicLevel", musicLevel)
         obj.put("musicVolume", musicVolume.toDouble())
         obj.put("duckMusic", duckMusic)
+        obj.put("reactionOnBigMoment", reactionOnBigMoment)
         obj.put("reactionEmoji", reactionEmoji)
         if (!reactionImagePath.isNullOrBlank()) obj.put("reactionImagePath", reactionImagePath)
+        obj.put("autoBRoll", autoBRoll)
+        obj.put("isStreamContent", isStreamContent)
         obj.put("bRollQuery", bRollQuery)
         if (!bRollPath.isNullOrBlank()) obj.put("bRollPath", bRollPath)
         val overridesObj = JSONObject()
@@ -119,21 +129,26 @@ data class ClipEditOptions(
                 webcamBoxTop = safeOptDouble("webcamBoxTop", 0.02).toFloat().coerceIn(0f, 0.72f),
                 hookLine = obj.optString("hookLine", ""),
                 persistentTitle = obj.optString("persistentTitle", ""),
+                showHookLine = obj.optBoolean("showHookLine", true),
+                showPersistentTitle = obj.optBoolean("showPersistentTitle", false),
                 cutPauses = obj.optBoolean("cutPauses", false),
                 cutFillers = obj.optBoolean("cutFillers", false),
                 punchIns = obj.optBoolean("punchIns", false),
                 replayOpener = obj.optBoolean("replayOpener", false),
                 showEmojis = obj.optBoolean("showEmojis", false),
                 addSfx = obj.optBoolean("addSfx", false),
-                useCustomSfxAuto = obj.optBoolean("useCustomSfxAuto", true),
+                useCustomSfxAuto = obj.optBoolean("useCustomSfxAuto", false),
                 logoPath = obj.optString("logoPath").takeIf { it.isNotBlank() },
                 logoCorner = obj.optString("logoCorner", "top_right"),
                 musicPath = obj.optString("musicPath").takeIf { it.isNotBlank() },
-                musicLevel = obj.optString("musicLevel", "medium"),
-                musicVolume = safeOptDouble("musicVolume", 0.20).toFloat().coerceIn(0f, 1f),
+                musicLevel = obj.optString("musicLevel", "off"),
+                musicVolume = safeOptDouble("musicVolume", 0.0).toFloat().coerceIn(0f, 1f),
                 duckMusic = obj.optBoolean("duckMusic", true),
+                reactionOnBigMoment = obj.optBoolean("reactionOnBigMoment", false),
                 reactionEmoji = obj.optString("reactionEmoji", ""),
                 reactionImagePath = obj.optString("reactionImagePath").takeIf { it.isNotBlank() },
+                autoBRoll = obj.optBoolean("autoBRoll", false),
+                isStreamContent = obj.optBoolean("isStreamContent", false),
                 bRollQuery = obj.optString("bRollQuery", ""),
                 bRollPath = obj.optString("bRollPath").takeIf { it.isNotBlank() },
                 wordOverrides = overrides

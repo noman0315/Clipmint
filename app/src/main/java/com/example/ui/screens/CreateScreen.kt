@@ -48,6 +48,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,9 +65,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.activity.result.PickVisualMediaRequest
+import android.widget.Toast
+import java.io.File
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -85,6 +91,8 @@ import com.example.core.media.SrtParser
 import com.example.core.ranking.PromptParser
 import com.example.core.render.MediaLibraryManager
 import com.example.data.local.ClipRunEntity
+import com.example.data.local.CreateEditDefaults
+import com.example.data.local.EditDefaultsStore
 import com.example.data.model.AiProvider
 import com.example.data.model.AppSettings
 import com.example.data.model.ChannelVideoItem
@@ -166,17 +174,62 @@ fun CreateScreen(
     var selectedKind by remember { mutableStateOf<String?>(null) }
     var selectedAspectRatio by remember { mutableStateOf("9:16") }
     var selectedClipCount by remember { mutableStateOf<Int?>(5) }
-    var captionPreset by remember { mutableStateOf("bold") }
-    var captionFont by remember { mutableStateOf("") }
-    var spokenWordColor by remember { mutableStateOf("") }
-    var otherWordsColor by remember { mutableStateOf("") }
-    var captionPlacementLabel by remember { mutableStateOf("Bottom") }
-    var captionSize by remember { mutableStateOf("m") }
-    var selectedLayoutMode by remember { mutableStateOf("auto") }
-    var autoEmojisEnabled by remember { mutableStateOf(true) }
+    val localCtx = LocalContext.current
+    val initialEdit = remember { EditDefaultsStore.load(localCtx) }
+    var editDefaults by remember { mutableStateOf(initialEdit) }
+    var musicTrackCount by remember { mutableIntStateOf(MediaLibraryManager.listMusicTracks(localCtx).size) }
+    var savedLogoPath by remember {
+        mutableStateOf(
+            initialEdit.logoPath?.takeIf { File(it).exists() }
+                ?: MediaLibraryManager.listLogos(localCtx).firstOrNull()?.absolutePath
+        )
+    }
     var selectedSrtUri by remember { mutableStateOf<Uri?>(null) }
     var selectedSrtName by remember { mutableStateOf<String?>(null) }
-    val localCtx = LocalContext.current
+
+    val updateEdit: (CreateEditDefaults) -> Unit = { next ->
+        editDefaults = next
+        EditDefaultsStore.save(localCtx, next)
+    }
+
+    val hasStockKeys = settings.pexelsKey.isNotBlank() || settings.pixabayKey.isNotBlank()
+    val isStreamSelected = selectedKind == "stream"
+
+    val logoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val saved = MediaLibraryManager.importLogoToLibrary(localCtx, uri)
+            if (saved != null) {
+                savedLogoPath = saved.absolutePath
+                updateEdit(editDefaults.copy(logoPath = saved.absolutePath, showLogo = true))
+                Toast.makeText(localCtx, "Logo saved.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val musicFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            val imported = MediaLibraryManager.importMusicFolder(localCtx, treeUri)
+            musicTrackCount = MediaLibraryManager.listMusicTracks(localCtx).size
+            if (imported > 0) {
+                updateEdit(editDefaults.copy(musicEnabled = true))
+                Toast.makeText(localCtx, "Imported $imported track(s).", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(localCtx, "No audio files found in that folder.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val captionPreset = editDefaults.captionPreset
+    val captionFont = editDefaults.captionFont
+    val spokenWordColor = editDefaults.spokenWordColor
+    val otherWordsColor = editDefaults.otherWordsColor
+    val captionPlacementLabel = editDefaults.captionPlacementLabel
+    val captionSize = editDefaults.captionSize
+    val selectedLayoutMode = editDefaults.layoutMode
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
@@ -961,7 +1014,7 @@ fun CreateScreen(
                             onClick = {
                                 selectedKind = id
                                 if (id == "stream") {
-                                    selectedLayoutMode = "stacked"
+                                    updateEdit(editDefaults.copy(layoutMode = "stacked"))
                                 }
                             },
                             label = { Text(label) },
@@ -1056,7 +1109,7 @@ fun CreateScreen(
                     ) { (id, label) ->
                         ClipMintPillChip(
                             selected = captionPreset == id,
-                            onClick = { captionPreset = id },
+                            onClick = { updateEdit(editDefaults.copy(captionPreset = id)) },
                             label = { Text(label, fontWeight = if (id == "bold" || id == "punch") FontWeight.Black else FontWeight.Medium) },
                             modifier = Modifier.testTag("create_caption_preset_$id")
                         )
@@ -1068,14 +1121,14 @@ fun CreateScreen(
                     item {
                         ClipMintPillChip(
                             selected = captionFont.isBlank(),
-                            onClick = { captionFont = "" },
+                            onClick = { updateEdit(editDefaults.copy(captionFont = "")) },
                             label = { Text("Style's own") }
                         )
                     }
                     items(MediaLibraryManager.BUILT_IN_FONTS) { font ->
                         ClipMintPillChip(
                             selected = captionFont == font,
-                            onClick = { captionFont = font },
+                            onClick = { updateEdit(editDefaults.copy(captionFont = font)) },
                             label = { Text(font) }
                         )
                     }
@@ -1089,7 +1142,7 @@ fun CreateScreen(
                     item {
                         ClipMintPillChip(
                             selected = spokenWordColor.isBlank(),
-                            onClick = { spokenWordColor = "" },
+                            onClick = { updateEdit(editDefaults.copy(spokenWordColor = "")) },
                             label = { Text("Style") }
                         )
                     }
@@ -1097,7 +1150,7 @@ fun CreateScreen(
                         CreateColorDot(
                             hex = hex,
                             selected = spokenWordColor.equals(hex, ignoreCase = true),
-                            onClick = { spokenWordColor = hex }
+                            onClick = { updateEdit(editDefaults.copy(spokenWordColor = hex)) }
                         )
                     }
                 }
@@ -1110,7 +1163,7 @@ fun CreateScreen(
                     item {
                         ClipMintPillChip(
                             selected = otherWordsColor.isBlank(),
-                            onClick = { otherWordsColor = "" },
+                            onClick = { updateEdit(editDefaults.copy(otherWordsColor = "")) },
                             label = { Text("Style") }
                         )
                     }
@@ -1118,7 +1171,7 @@ fun CreateScreen(
                         CreateColorDot(
                             hex = hex,
                             selected = otherWordsColor.equals(hex, ignoreCase = true),
-                            onClick = { otherWordsColor = hex }
+                            onClick = { updateEdit(editDefaults.copy(otherWordsColor = hex)) }
                         )
                     }
                 }
@@ -1128,7 +1181,7 @@ fun CreateScreen(
                     items(listOf("Auto", "Top", "Middle", "Bottom")) { label ->
                         ClipMintPillChip(
                             selected = captionPlacementLabel == label,
-                            onClick = { captionPlacementLabel = label },
+                            onClick = { updateEdit(editDefaults.copy(captionPlacementLabel = label)) },
                             label = { Text(label) },
                             modifier = Modifier.testTag("create_placement_${label.lowercase()}")
                         )
@@ -1140,37 +1193,9 @@ fun CreateScreen(
                     items(listOf("s" to "Small", "m" to "Medium", "l" to "Large", "xl" to "Huge")) { (id, label) ->
                         ClipMintPillChip(
                             selected = captionSize == id,
-                            onClick = { captionSize = id },
+                            onClick = { updateEdit(editDefaults.copy(captionSize = id)) },
                             label = { Text(label) },
                             modifier = Modifier.testTag("create_size_$id")
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { autoEmojisEnabled = !autoEmojisEnabled }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(
-                        checked = autoEmojisEnabled,
-                        onCheckedChange = { autoEmojisEnabled = it },
-                        modifier = Modifier.testTag("create_auto_emojis_checkbox")
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Auto emojis in captions",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = "Adds matching emojis next to key spoken words",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -1190,7 +1215,7 @@ fun CreateScreen(
                     ).forEach { (id, label) ->
                         ClipMintPillChip(
                             selected = selectedLayoutMode == id,
-                            onClick = { selectedLayoutMode = id },
+                            onClick = { updateEdit(editDefaults.copy(layoutMode = id)) },
                             label = { Text(label) },
                             modifier = Modifier.testTag("create_layout_$id")
                         )
@@ -1206,30 +1231,212 @@ fun CreateScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                Text("Automatic edits", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+
+                // 1. Cut quiet pauses and "um"s (default ON; sets cutPauses and cutFillers)
+                CreateEditToggleRow(
+                    title = "Cut quiet pauses and \"um\"s",
+                    subtitle = "Removes dead air and filler words",
+                    checked = editDefaults.cutPausesAndFillers,
+                    testTag = "create_toggle_cut_pauses",
+                    onCheckedChange = { updateEdit(editDefaults.copy(cutPausesAndFillers = it)) }
+                )
+
+                // 2. Punch in on emphasised lines (default ON)
+                CreateEditToggleRow(
+                    title = "Punch in on emphasised lines",
+                    subtitle = "Subtle zoom on key lines",
+                    checked = editDefaults.punchIns,
+                    testTag = "create_toggle_punch_ins",
+                    onCheckedChange = { updateEdit(editDefaults.copy(punchIns = it)) }
+                )
+
+                // 3. Show hook line over the first seconds (default ON)
+                CreateEditToggleRow(
+                    title = "Show hook line over the first seconds",
+                    subtitle = "Displays the clip hook for ~2.6s at the start",
+                    checked = editDefaults.showHookLine,
+                    testTag = "create_toggle_hook_line",
+                    onCheckedChange = { updateEdit(editDefaults.copy(showHookLine = it)) }
+                )
+
+                // 4. Keep clip title on top the whole time (default OFF)
+                CreateEditToggleRow(
+                    title = "Keep clip title on top the whole time",
+                    subtitle = "Pins the clip title across the full clip",
+                    checked = editDefaults.keepClipTitleOnTop,
+                    testTag = "create_toggle_persistent_title",
+                    onCheckedChange = { updateEdit(editDefaults.copy(keepClipTitleOnTop = it)) }
+                )
+
+                // 5. Emoji on key words (default OFF)
+                CreateEditToggleRow(
+                    title = "Emoji on key words",
+                    subtitle = "Adds matching emojis next to key spoken words",
+                    checked = editDefaults.showEmojis,
+                    testTag = "create_auto_emojis_checkbox",
+                    onCheckedChange = { updateEdit(editDefaults.copy(showEmojis = it)) }
+                )
+
+                // 6. Stock B-roll, never on stream videos (default OFF; needs Pexels or Pixabay key)
+                CreateEditToggleRow(
+                    title = "Stock B-roll",
+                    subtitle = when {
+                        isStreamSelected -> "Never used on stream videos"
+                        !hasStockKeys -> "Needs a Pexels or Pixabay key in Settings"
+                        else -> "Adds a short cutaway clip (never on streams)"
+                    },
+                    checked = editDefaults.autoBRoll && !isStreamSelected && hasStockKeys,
+                    enabled = !isStreamSelected && hasStockKeys,
+                    testTag = "create_toggle_broll",
+                    onCheckedChange = { updateEdit(editDefaults.copy(autoBRoll = it)) }
+                )
+
+                // 7. Logo in the corner (shown only if a logo exists)
+                val logoExists = !savedLogoPath.isNullOrBlank() && File(savedLogoPath!!).exists()
+                if (logoExists) {
+                    CreateEditToggleRow(
+                        title = "Logo in the corner",
+                        subtitle = File(savedLogoPath!!).name,
+                        checked = editDefaults.showLogo,
+                        testTag = "create_toggle_logo",
+                        onCheckedChange = { updateEdit(editDefaults.copy(showLogo = it)) }
+                    )
+                    if (editDefaults.showLogo) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(
+                                "top_left" to "Top L",
+                                "top_right" to "Top R",
+                                "bottom_left" to "Bot L",
+                                "bottom_right" to "Bot R"
+                            ).forEach { (id, lbl) ->
+                                ClipMintPillChip(
+                                    selected = editDefaults.logoCorner == id,
+                                    onClick = { updateEdit(editDefaults.copy(logoCorner = id)) },
+                                    label = { Text(lbl) },
+                                    modifier = Modifier.testTag("create_logo_corner_$id")
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        shape = CircleShape,
+                        border = clipMintCardBorder(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                        modifier = Modifier.height(40.dp).minimumInteractiveComponentSize().testTag("create_pick_logo_button")
+                    ) {
+                        Text(if (logoExists) "Change logo" else "Add logo")
+                    }
+                    if (logoExists) {
+                        TextButton(
+                            onClick = {
+                                runCatching { File(savedLogoPath!!).delete() }
+                                savedLogoPath = MediaLibraryManager.listLogos(localCtx).firstOrNull()?.absolutePath
+                                updateEdit(editDefaults.copy(logoPath = savedLogoPath, showLogo = savedLogoPath != null && editDefaults.showLogo))
+                            }
+                        ) {
+                            Text("Remove", color = StatusErr)
+                        }
+                    }
+                }
+
+                // 8. Background music from my music folder (default OFF; Low/Medium/High when ON)
+                CreateEditToggleRow(
+                    title = "Background music",
+                    subtitle = when {
+                        !editDefaults.musicEnabled -> "Off — no music added"
+                        musicTrackCount == 0 -> "Music folder is empty — pick a folder below"
+                        else -> "$musicTrackCount track(s) in your music folder"
+                    },
+                    checked = editDefaults.musicEnabled,
+                    testTag = "create_toggle_music",
+                    onCheckedChange = { updateEdit(editDefaults.copy(musicEnabled = it)) }
+                )
+                if (editDefaults.musicEnabled) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("low" to "Low", "medium" to "Medium", "high" to "High").forEach { (id, lbl) ->
+                            ClipMintPillChip(
+                                selected = editDefaults.musicLevel.equals(id, ignoreCase = true),
+                                onClick = { updateEdit(editDefaults.copy(musicLevel = id)) },
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("create_music_level_$id")
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { musicFolderPicker.launch(null) },
+                            shape = CircleShape,
+                            border = clipMintCardBorder(),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                            modifier = Modifier.height(40.dp).minimumInteractiveComponentSize().testTag("create_pick_music_folder_button")
+                        ) {
+                            Text(if (musicTrackCount > 0) "Add music" else "Music folder")
+                        }
+                    }
+                }
+
+                // 9. Sound effects (default OFF)
+                CreateEditToggleRow(
+                    title = "Sound effects",
+                    subtitle = "Adds subtle pops/whooshes on edits",
+                    checked = editDefaults.addSfx,
+                    testTag = "create_toggle_sfx",
+                    onCheckedChange = { updateEdit(editDefaults.copy(addSfx = it)) }
+                )
+
+                // 10. Reaction on the big moment (default OFF)
+                CreateEditToggleRow(
+                    title = "Reaction on the big moment",
+                    subtitle = "Shows a reaction badge at the clip's peak",
+                    checked = editDefaults.reactionOnBigMoment,
+                    testTag = "create_toggle_reaction",
+                    onCheckedChange = { updateEdit(editDefaults.copy(reactionOnBigMoment = it)) }
+                )
+                if (editDefaults.reactionOnBigMoment) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(MediaLibraryManager.REACTION_PRESETS.filter { it.emoji.isNotEmpty() }) { preset ->
+                            ClipMintPillChip(
+                                selected = editDefaults.reactionEmoji == preset.emoji,
+                                onClick = { updateEdit(editDefaults.copy(reactionEmoji = preset.emoji)) },
+                                label = { Text("${preset.emoji} ${preset.label}") }
+                            )
+                        }
+                    }
+                }
+
+                // 11. Start each clip with its loudest moment (default ON; skip if already opens on it)
+                CreateEditToggleRow(
+                    title = "Start each clip with its loudest moment",
+                    subtitle = "Prepends a 2s peak teaser (skips if clip already opens on it)",
+                    checked = editDefaults.replayOpener,
+                    testTag = "create_toggle_loudest_opener",
+                    onCheckedChange = { updateEdit(editDefaults.copy(replayOpener = it)) }
+                )
             }
         }
 
-        val currentPlacementValue = when (captionPlacementLabel) {
-            "Top" -> ClipEditOptions.PLACEMENT_TOP
-            "Middle" -> ClipEditOptions.PLACEMENT_MIDDLE
-            "Auto" -> ClipEditOptions.PLACEMENT_AUTO
-            else -> ClipEditOptions.PLACEMENT_BOTTOM
-        }
-        val currentDefaultLook = ClipEditOptions(
-            captionPreset = captionPreset,
-            captionFont = captionFont,
-            spokenWordColor = spokenWordColor,
-            otherWordsColor = otherWordsColor,
-            captionPlacement = currentPlacementValue,
-            captionSize = captionSize,
+        val currentDefaultLook = editDefaults.toClipEditOptions(
             aspectRatio = selectedAspectRatio,
-            layoutMode = selectedLayoutMode,
-            cutPauses = true,
-            punchIns = true,
-            showEmojis = autoEmojisEnabled,
-            addSfx = true,
-            useCustomSfxAuto = true,
-            musicLevel = "medium"
+            isStreamContent = isStreamSelected,
+            hasStockKeys = hasStockKeys,
+            resolvedLogoPath = savedLogoPath?.takeIf { File(it).exists() }
         )
 
         // 3. RENDER CARD (Quality, spoken language, main red button)
@@ -1536,6 +1743,54 @@ fun CreateScreen(
             }
         }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun CreateEditToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.6f)
+            )
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = AccentRed,
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                uncheckedBorderColor = MaterialTheme.colorScheme.outline
+            ),
+            modifier = Modifier.testTag(testTag)
+        )
     }
 }
 

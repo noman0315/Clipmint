@@ -140,32 +140,91 @@ object ClipRenderer {
             val keptSegments = if (cutsActive) candidateSegments else emptyList()
             val effectiveDuration = if (cutsActive) cutTotalDuration.coerceAtLeast(1.0) else rawDuration
 
-            val punchInWindows = if (opts.punchIns) AutoEditPlanner.buildPunchInWindows(effectiveDuration) else emptyList()
-            val hasEmojiHit = opts.showEmojis && request.words.any { AutoEditPlanner.emojiForWord(it.word) != null }
-            val sfxCues = if (opts.addSfx && sourceHasAudio) {
-                AutoEditPlanner.buildSfxCues(effectiveDuration, punchInWindows, opts.replayOpener, hasEmojiHit)
+            val punchInWindows = if (opts.punchIns) {
+                AutoEditPlanner.buildPunchInWindowsForWords(
+                    words = request.words,
+                    clipStartSeconds = effStart,
+                    clipDurationSeconds = rawDuration,
+                    effectiveDuration = effectiveDuration,
+                    keptSegments = if (cutsActive) keptSegments else null
+                )
             } else emptyList()
 
-            val musicFile = if (sourceHasAudio && (opts.musicPath != null || opts.musicLevel.isNotBlank())) {
+            val needsLoudestScan = sourceHasAudio && (opts.replayOpener || opts.reactionOnBigMoment)
+            val loudestMoment = if (needsLoudestScan) {
+                onProgress(10, "Finding loudest moment...")
+                LoudestMomentDetector.findLoudestMoment(request.sourceVideo, effStart, rawDuration)
+            } else null
+
+            // Start each clip with its loudest 2s moment; skip if clip already opens on it
+            val useReplayOpener = opts.replayOpener &&
+                sourceHasAudio &&
+                effectiveDuration > 6.0 &&
+                loudestMoment != null &&
+                !loudestMoment.alreadyOpensOnIt
+            val openerPeakStart = if (useReplayOpener && loudestMoment != null) {
+                loudestMoment.offsetSeconds.coerceIn(0.0, (effectiveDuration - 2.2).coerceAtLeast(0.0))
+            } else 0.0
+            val openerOffsetSec = if (useReplayOpener) 2.0 else 0.0
+
+            val hasEmojiHit = opts.showEmojis && request.words.any { AutoEditPlanner.emojiForWord(it.word) != null }
+            val sfxCues = if (opts.addSfx && sourceHasAudio) {
+                AutoEditPlanner.buildSfxCues(effectiveDuration, punchInWindows, useReplayOpener, hasEmojiHit)
+            } else emptyList()
+
+            // Respect music OFF strictly: no music at all unless level is low/medium/high
+            val musicEnabled = opts.musicLevel.lowercase() in setOf("low", "medium", "high")
+            val musicFile = if (sourceHasAudio && musicEnabled) {
                 opts.musicPath?.let { File(it) }?.takeIf { it.exists() }
                     ?: MediaLibraryManager.listMusicTracks(context).firstOrNull()
             } else null
 
+            // Never use stock B-roll on stream videos (explicit kind or stacked face+game layout)
+            val isStream = opts.isStreamContent || layoutPlan.layoutMode == "stacked"
+            val effectiveBRollFile = if (!isStream && !opts.bRollPath.isNullOrBlank()) {
+                File(opts.bRollPath).takeIf { it.exists() }
+            } else null
+
+            // Reaction on the big moment (strictly off when flag is false and no manual reaction image)
+            val reactionImageFile = if (opts.reactionOnBigMoment || !opts.reactionImagePath.isNullOrBlank()) {
+                opts.reactionImagePath?.let { File(it) }?.takeIf { it.exists() }
+            } else null
+            val activeReactionEmoji = when {
+                !opts.reactionOnBigMoment -> ""
+                reactionImageFile != null -> ""
+                else -> opts.reactionEmoji.ifBlank { "🔥" }
+            }
+            val bigMomentStartSec = (loudestMoment?.offsetSeconds ?: (effectiveDuration * 0.45))
+                .coerceIn(0.0, (effectiveDuration - 1.5).coerceAtLeast(0.0))
+            val reactionDurationSec: Double? = if (opts.reactionOnBigMoment) 2.2 else null
+
+            // Hook line & persistent title strictly honor their ON/OFF switches
+            val resolvedHookLine = if (opts.showHookLine) {
+                opts.hookLine.ifBlank { request.hookLine.orEmpty() }.ifBlank { request.title.take(60) }
+            } else null
+            val resolvedPersistentTitle = if (opts.showPersistentTitle) {
+                opts.persistentTitle.ifBlank { request.persistentTitle.orEmpty() }.ifBlank { request.title.take(90) }
+            } else null
+
+            val logoFile = opts.logoPath?.let { File(it) }?.takeIf { it.exists() }
+
             val appliedExtras = buildList {
                 if (cutsActive) add(if (opts.cutFillers) "Pause/filler cut" else "Pause cut")
                 if (punchInWindows.isNotEmpty()) add("Punch-ins")
-                if (opts.replayOpener && sourceHasAudio && effectiveDuration > 6.0) add("Replay opener")
+                if (useReplayOpener) add("Loudest opener")
                 if (opts.showEmojis) add("Emoji")
                 if (sfxCues.isNotEmpty()) add("SFX")
-                if (!opts.logoPath.isNullOrBlank() && File(opts.logoPath).exists()) add("Logo")
-                if (musicFile != null) add("Music")
-                if (!opts.reactionImagePath.isNullOrBlank() && File(opts.reactionImagePath).exists()) add("Reaction img")
-                if (opts.reactionEmoji.isNotBlank()) add("Reaction")
-                if (!opts.bRollPath.isNullOrBlank() && File(opts.bRollPath).exists()) add("B-roll")
+                if (logoFile != null) add("Logo")
+                if (musicFile != null) add("Music (${opts.musicLevel})")
+                if (reactionImageFile != null) add("Reaction img")
+                if (activeReactionEmoji.isNotBlank()) add("Reaction")
+                if (effectiveBRollFile != null) add("B-roll")
             }
 
             val wantsCaptions = (effPreset != "off" && request.words.isNotEmpty()) ||
-                opts.hookLine.isNotBlank() || opts.persistentTitle.isNotBlank() || opts.reactionEmoji.isNotBlank()
+                !resolvedHookLine.isNullOrBlank() ||
+                !resolvedPersistentTitle.isNullOrBlank() ||
+                activeReactionEmoji.isNotBlank()
             val canBurnAss = selfTest.canUseFfmpegCaptions
             val assFile = if (wantsCaptions) {
                 val isAutoPlacement = kotlin.math.abs(opts.captionPlacement - ClipEditOptions.PLACEMENT_AUTO) < 0.02
@@ -186,11 +245,14 @@ object ClipRenderer {
                     activeColorOverride = opts.spokenWordColor.takeIf { it.isNotBlank() },
                     primaryColorOverride = opts.otherWordsColor.takeIf { it.isNotBlank() },
                     fontNameOverride = opts.captionFont.takeIf { it.isNotBlank() },
-                    hookLine = opts.hookLine.ifBlank { request.hookLine },
-                    persistentTitle = opts.persistentTitle.ifBlank { request.persistentTitle },
+                    hookLine = resolvedHookLine,
+                    persistentTitle = resolvedPersistentTitle,
                     emojiEnabled = opts.showEmojis,
                     wordOverrides = opts.wordOverrides,
-                    reactionEmoji = if (opts.reactionImagePath.isNullOrBlank()) opts.reactionEmoji else "",
+                    reactionEmoji = activeReactionEmoji,
+                    reactionStartSec = bigMomentStartSec,
+                    reactionDurationSec = reactionDurationSec,
+                    timeOffsetSec = openerOffsetSec,
                     keptSegments = if (cutsActive) keptSegments else null
                 )
                 File(request.outputDir, "clip_${request.clipId}.ass").apply { writeText(assContent) }
@@ -238,6 +300,12 @@ object ClipRenderer {
                         opts = opts,
                         sourceHasAudio = sourceHasAudio,
                         musicFile = musicFile,
+                        logoFile = logoFile,
+                        reactionFile = reactionImageFile,
+                        bRollFile = effectiveBRollFile,
+                        useReplayOpener = useReplayOpener,
+                        openerPeakStartSec = openerPeakStart,
+                        bigMomentStartSec = bigMomentStartSec,
                         keptSegments = keptSegments,
                         punchInWindows = punchInWindows,
                         sfxCues = sfxCues
@@ -247,7 +315,7 @@ object ClipRenderer {
                         context = context,
                         args = enhancedArgs,
                         processId = "render_${request.clipId}_enh",
-                        totalDurationSeconds = effectiveDuration,
+                        totalDurationSeconds = effectiveDuration + openerOffsetSec,
                         timeoutSeconds = 180L
                     ) { pct, _ ->
                         onProgress(15 + (pct * 0.85).toInt(), "Rendering ($pct%)...")
@@ -399,6 +467,12 @@ object ClipRenderer {
         opts: ClipEditOptions,
         sourceHasAudio: Boolean,
         musicFile: File?,
+        logoFile: File?,
+        reactionFile: File?,
+        bRollFile: File?,
+        useReplayOpener: Boolean,
+        openerPeakStartSec: Double,
+        bigMomentStartSec: Double,
         keptSegments: List<TimeWindow>,
         punchInWindows: List<TimeWindow>,
         sfxCues: List<SfxCue>
@@ -411,21 +485,18 @@ object ClipRenderer {
         var nextInputIdx = 1
 
         // Optional logo
-        val logoFile = opts.logoPath?.let { File(it) }?.takeIf { it.exists() }
         val logoIdx = if (logoFile != null) {
             inputs.addAll(listOf("-i", logoFile.absolutePath))
             nextInputIdx++
         } else -1
 
         // Optional reaction image
-        val reactionFile = opts.reactionImagePath?.let { File(it) }?.takeIf { it.exists() }
         val reactionIdx = if (reactionFile != null) {
             inputs.addAll(listOf("-i", reactionFile.absolutePath))
             nextInputIdx++
         } else -1
 
-        // Optional B-roll cutaway
-        val bRollFile = opts.bRollPath?.let { File(it) }?.takeIf { it.exists() }
+        // Optional B-roll cutaway (already filtered out for stream videos)
         val bRollIdx = if (bRollFile != null) {
             inputs.addAll(listOf("-t", "2.6", "-i", bRollFile.absolutePath))
             nextInputIdx++
@@ -525,17 +596,22 @@ object ClipRenderer {
             vLabel = "vlg"
         }
 
-        // Optional reaction image overlay (bottom-right badge)
+        // Optional reaction image overlay (timed on big moment when reactionOnBigMoment is ON)
         if (reactionIdx >= 0) {
             val reactW = (outW * 0.18).roundToInt().coerceAtLeast(80)
             filters.add("[$reactionIdx:v]scale=$reactW:-1[vreact]")
-            filters.add("[$vLabel][vreact]overlay=W-w-36:H-h-220[vrc]")
+            if (opts.reactionOnBigMoment) {
+                val rEnd = (bigMomentStartSec + 2.2).coerceAtMost(effectiveDuration)
+                filters.add("[$vLabel][vreact]overlay=W-w-36:H-h-220:enable='between(t,${fmt(bigMomentStartSec)},${fmt(rEnd)})'[vrc]")
+            } else {
+                filters.add("[$vLabel][vreact]overlay=W-w-36:H-h-220[vrc]")
+            }
             vLabel = "vrc"
         }
 
-        // Optional replay opener (prepend 2s teaser from the middle of the clip)
-        if (opts.replayOpener && sourceHasAudio && effectiveDuration > 6.0) {
-            val peakStart = (effectiveDuration * 0.45).coerceAtMost(effectiveDuration - 2.2)
+        // Optional loudest-moment opener (prepend 2s teaser from the detected loudest peak; skipped if clip already opens on it)
+        if (useReplayOpener) {
+            val peakStart = openerPeakStartSec.coerceIn(0.0, (effectiveDuration - 2.2).coerceAtLeast(0.0))
             filters.add("[$vLabel]split=2[vop_src][vmain_src]")
             filters.add("[$aLabel]asplit=2[aop_src][amain_src]")
             filters.add("[vop_src]trim=start=${fmt(peakStart)}:duration=2.0,setpts=PTS-STARTPTS[vop]")
