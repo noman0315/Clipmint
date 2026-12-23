@@ -343,6 +343,7 @@ class MainActivity : ComponentActivity() {
                                             onEditOptionsChange = { updated ->
                                                 viewModel.updateActiveClipEdits(clip, updated)
                                             },
+                                            onApplyFrameToRun = viewModel::applyFrameToRun,
                                             onFetchBRoll = { query ->
                                                 viewModel.fetchBRollForActiveClip(clip, query)
                                             },

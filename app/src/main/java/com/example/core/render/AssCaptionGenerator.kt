@@ -96,6 +96,7 @@ object AssCaptionGenerator {
         fontNameOverride: String? = null,
         hookLine: String? = null,
         persistentTitle: String? = null,
+        customTextOverlay: String? = null,
         emojiEnabled: Boolean = false,
         wordOverrides: Map<Int, String> = emptyMap(),
         reactionEmoji: String = "",
@@ -149,6 +150,7 @@ object AssCaptionGenerator {
         sb.appendLine("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding")
         sb.appendLine("Style: Default,$fontName,$fontSize,$primaryColor,$activeColor,$edgeColor,$backColor,-1,0,0,0,100,100,${preset.spacing},0,$borderStyle,$outlineStr,$shadowStr,5,40,40,0,1")
         sb.appendLine("Style: Title,$fontName,$titleSize,&H00FFFFFF,&H00FFE14D,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,6,0,8,50,50,${(height * 0.06).roundToInt()},1")
+        sb.appendLine("Style: CustomText,$fontName,${(titleSize * 0.92).roundToInt().coerceAtLeast(22)},&H00FFE14D,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0,0,3,5,0,8,50,50,${(height * 0.14).roundToInt()},1")
         sb.appendLine("Style: Reaction,$fontName,$reactionSize,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,2,7,48,48,${(height * 0.06).roundToInt()},1")
         sb.appendLine()
         sb.appendLine("[Events]")
@@ -166,6 +168,13 @@ object AssCaptionGenerator {
             val hookEnd = minOf(2.6, totalTimelineDuration)
             sb.appendLine(
                 "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(hookEnd)},Title,,0,0,0,,${escapeAss(hookText)}"
+            )
+        }
+
+        val customText = customTextOverlay?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
+        if (customText != null) {
+            sb.appendLine(
+                "Dialogue: 1,${formatAssTime(0.0)},${formatAssTime(totalTimelineDuration)},CustomText,,0,0,0,,${escapeAss(customText)}"
             )
         }
 

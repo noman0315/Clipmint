@@ -10,6 +10,7 @@ import java.io.File
 data class ClipEditOptions(
     val trimStartSeconds: Double? = null,
     val trimEndSeconds: Double? = null,
+    val removeAudio: Boolean = false,
     val captionPreset: String = "bold",
     val captionFont: String = "",
     val spokenWordColor: String = "",
@@ -21,8 +22,11 @@ data class ClipEditOptions(
     val frameCropX: Float = 0.5f,
     val webcamBoxLeft: Float = 0.68f,
     val webcamBoxTop: Float = 0.02f,
+    val webcamBoxWidth: Float = 0.28f,
+    val webcamBoxHeight: Float = 0.28f,
     val hookLine: String = "",
     val persistentTitle: String = "",
+    val customTextOverlay: String = "",
     val showHookLine: Boolean = true,
     val showPersistentTitle: Boolean = false,
     val cutPauses: Boolean = true,
@@ -45,12 +49,14 @@ data class ClipEditOptions(
     val isStreamContent: Boolean = false,
     val bRollQuery: String = "",
     val bRollPath: String? = null,
+    val customZoomTimes: List<Double> = emptyList(),
     val wordOverrides: Map<Int, String> = emptyMap()
 ) {
     fun toJson(): String {
         val obj = JSONObject()
         if (trimStartSeconds != null) obj.put("trimStartSeconds", trimStartSeconds)
         if (trimEndSeconds != null) obj.put("trimEndSeconds", trimEndSeconds)
+        obj.put("removeAudio", removeAudio)
         obj.put("captionPreset", captionPreset)
         obj.put("captionFont", captionFont)
         obj.put("spokenWordColor", spokenWordColor)
@@ -62,8 +68,11 @@ data class ClipEditOptions(
         obj.put("frameCropX", frameCropX.toDouble())
         obj.put("webcamBoxLeft", webcamBoxLeft.toDouble())
         obj.put("webcamBoxTop", webcamBoxTop.toDouble())
+        obj.put("webcamBoxWidth", webcamBoxWidth.toDouble())
+        obj.put("webcamBoxHeight", webcamBoxHeight.toDouble())
         obj.put("hookLine", hookLine)
         obj.put("persistentTitle", persistentTitle)
+        obj.put("customTextOverlay", customTextOverlay)
         obj.put("showHookLine", showHookLine)
         obj.put("showPersistentTitle", showPersistentTitle)
         obj.put("cutPauses", cutPauses)
@@ -86,6 +95,9 @@ data class ClipEditOptions(
         obj.put("isStreamContent", isStreamContent)
         obj.put("bRollQuery", bRollQuery)
         if (!bRollPath.isNullOrBlank()) obj.put("bRollPath", bRollPath)
+        val zoomArr = org.json.JSONArray()
+        customZoomTimes.forEach { zoomArr.put(it) }
+        obj.put("customZoomTimes", zoomArr)
         val overridesObj = JSONObject()
         wordOverrides.forEach { (idx, text) -> overridesObj.put(idx.toString(), text) }
         obj.put("wordOverrides", overridesObj)
@@ -116,6 +128,7 @@ data class ClipEditOptions(
             return ClipEditOptions(
                 trimStartSeconds = if (obj.has("trimStartSeconds") && !obj.isNull("trimStartSeconds")) obj.optDouble("trimStartSeconds", Double.NaN).takeIf { it.isFinite() } else null,
                 trimEndSeconds = if (obj.has("trimEndSeconds") && !obj.isNull("trimEndSeconds")) obj.optDouble("trimEndSeconds", Double.NaN).takeIf { it.isFinite() } else null,
+                removeAudio = obj.optBoolean("removeAudio", false),
                 captionPreset = obj.optString("captionPreset", "bold"),
                 captionFont = obj.optString("captionFont", ""),
                 spokenWordColor = obj.optString("spokenWordColor", ""),
@@ -125,10 +138,13 @@ data class ClipEditOptions(
                 aspectRatio = obj.optString("aspectRatio", "9:16"),
                 layoutMode = obj.optString("layoutMode", "auto"),
                 frameCropX = safeOptDouble("frameCropX", 0.5).toFloat().coerceIn(0f, 1f),
-                webcamBoxLeft = safeOptDouble("webcamBoxLeft", 0.68).toFloat().coerceIn(0f, 0.72f),
-                webcamBoxTop = safeOptDouble("webcamBoxTop", 0.02).toFloat().coerceIn(0f, 0.72f),
+                webcamBoxLeft = safeOptDouble("webcamBoxLeft", 0.68).toFloat().coerceIn(0f, 0.88f),
+                webcamBoxTop = safeOptDouble("webcamBoxTop", 0.02).toFloat().coerceIn(0f, 0.88f),
+                webcamBoxWidth = safeOptDouble("webcamBoxWidth", 0.28).toFloat().coerceIn(0.12f, 0.90f),
+                webcamBoxHeight = safeOptDouble("webcamBoxHeight", 0.28).toFloat().coerceIn(0.12f, 0.90f),
                 hookLine = obj.optString("hookLine", ""),
                 persistentTitle = obj.optString("persistentTitle", ""),
+                customTextOverlay = obj.optString("customTextOverlay", ""),
                 showHookLine = obj.optBoolean("showHookLine", true),
                 showPersistentTitle = obj.optBoolean("showPersistentTitle", false),
                 cutPauses = obj.optBoolean("cutPauses", false),
@@ -151,6 +167,15 @@ data class ClipEditOptions(
                 isStreamContent = obj.optBoolean("isStreamContent", false),
                 bRollQuery = obj.optString("bRollQuery", ""),
                 bRollPath = obj.optString("bRollPath").takeIf { it.isNotBlank() },
+                customZoomTimes = buildList {
+                    val zoomArr = obj.optJSONArray("customZoomTimes")
+                    if (zoomArr != null) {
+                        for (i in 0 until zoomArr.length()) {
+                            val v = zoomArr.optDouble(i, Double.NaN)
+                            if (v.isFinite() && v >= 0.0) add(v)
+                        }
+                    }
+                },
                 wordOverrides = overrides
             )
         }

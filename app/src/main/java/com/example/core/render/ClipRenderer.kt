@@ -86,7 +86,7 @@ object ClipRenderer {
             val rawRequestedEnd = (opts.trimEndSeconds ?: request.endSeconds).coerceAtLeast(effStart + 1.0)
             val effEnd = rawRequestedEnd.coerceAtMost(safeMaxDur).coerceAtLeast(effStart + 0.8)
             val rawDuration = (effEnd - effStart).coerceAtLeast(0.8)
-            val sourceHasAudio = hasAudioStream(request.sourceVideo)
+            val sourceHasAudio = !opts.removeAudio && hasAudioStream(request.sourceVideo)
             val effAspect = opts.aspectRatio.ifBlank { request.aspectRatio }
             val effPreset = opts.captionPreset.ifBlank { request.captionPreset }
             val effSize = opts.captionSize.ifBlank { request.captionSize }
@@ -100,22 +100,25 @@ object ClipRenderer {
                 endSeconds = effEnd,
                 requestedMode = effLayout
             )
-            // Preserve ML Kit's detected webcam face box / facetrack center unless the user dragged sliders
+            // Preserve ML Kit's detected webcam face box / facetrack center unless the user moved/resized it
             val hasCustomWebcamBox =
                 kotlin.math.abs(opts.webcamBoxLeft - 0.68f) > 0.01f ||
-                    kotlin.math.abs(opts.webcamBoxTop - 0.02f) > 0.01f
+                    kotlin.math.abs(opts.webcamBoxTop - 0.02f) > 0.01f ||
+                    kotlin.math.abs(opts.webcamBoxWidth - 0.28f) > 0.01f ||
+                    kotlin.math.abs(opts.webcamBoxHeight - 0.28f) > 0.01f
             val hasCustomCropX = kotlin.math.abs(opts.frameCropX - 0.5f) > 0.01f
 
             val layoutPlan = when {
-                effLayout == "stacked" && hasCustomWebcamBox -> baseLayout.copy(
-                    layoutMode = "stacked",
-                    webcamBoxNorm = NormRect(
-                        left = opts.webcamBoxLeft.coerceIn(0f, 0.72f),
-                        top = opts.webcamBoxTop.coerceIn(0f, 0.72f),
-                        width = 0.28f,
-                        height = 0.28f
+                effLayout == "stacked" && hasCustomWebcamBox -> {
+                    val wbW = opts.webcamBoxWidth.coerceIn(0.12f, 0.90f)
+                    val wbH = opts.webcamBoxHeight.coerceIn(0.12f, 0.90f)
+                    val wbL = opts.webcamBoxLeft.coerceIn(0f, (1f - wbW).coerceAtLeast(0f))
+                    val wbT = opts.webcamBoxTop.coerceIn(0f, (1f - wbH).coerceAtLeast(0f))
+                    baseLayout.copy(
+                        layoutMode = "stacked",
+                        webcamBoxNorm = NormRect(left = wbL, top = wbT, width = wbW, height = wbH)
                     )
-                )
+                }
                 effLayout == "stacked" -> baseLayout
                 effLayout == "center" || effLayout == "facetrack" -> baseLayout.copy(
                     layoutMode = effLayout,
@@ -140,7 +143,7 @@ object ClipRenderer {
             val keptSegments = if (cutsActive) candidateSegments else emptyList()
             val effectiveDuration = if (cutsActive) cutTotalDuration.coerceAtLeast(1.0) else rawDuration
 
-            val punchInWindows = if (opts.punchIns) {
+            val autoPunchIns = if (opts.punchIns) {
                 AutoEditPlanner.buildPunchInWindowsForWords(
                     words = request.words,
                     clipStartSeconds = effStart,
@@ -149,6 +152,12 @@ object ClipRenderer {
                     keptSegments = if (cutsActive) keptSegments else null
                 )
             } else emptyList()
+            val manualZoomWindows = opts.customZoomTimes
+                .map { t -> t.coerceIn(0.0, (effectiveDuration - 0.6).coerceAtLeast(0.0)) }
+                .distinct()
+                .sorted()
+                .map { start -> TimeWindow(start, (start + 2.2).coerceAtMost(effectiveDuration)) }
+            val punchInWindows = (autoPunchIns + manualZoomWindows).sortedBy { it.startSec }
 
             val needsLoudestScan = sourceHasAudio && (opts.replayOpener || opts.reactionOnBigMoment)
             val loudestMoment = if (needsLoudestScan) {
@@ -206,9 +215,11 @@ object ClipRenderer {
                 opts.persistentTitle.ifBlank { request.persistentTitle.orEmpty() }.ifBlank { request.title.take(90) }
             } else null
 
+            val resolvedCustomText = opts.customTextOverlay.trim().take(100).takeIf { it.isNotBlank() }
             val logoFile = opts.logoPath?.let { File(it) }?.takeIf { it.exists() }
 
             val appliedExtras = buildList {
+                if (opts.removeAudio) add("Muted")
                 if (cutsActive) add(if (opts.cutFillers) "Pause/filler cut" else "Pause cut")
                 if (punchInWindows.isNotEmpty()) add("Punch-ins")
                 if (useReplayOpener) add("Loudest opener")
@@ -219,11 +230,13 @@ object ClipRenderer {
                 if (reactionImageFile != null) add("Reaction img")
                 if (activeReactionEmoji.isNotBlank()) add("Reaction")
                 if (effectiveBRollFile != null) add("B-roll")
+                if (resolvedCustomText != null) add("Text")
             }
 
             val wantsCaptions = (effPreset != "off" && request.words.isNotEmpty()) ||
                 !resolvedHookLine.isNullOrBlank() ||
                 !resolvedPersistentTitle.isNullOrBlank() ||
+                !resolvedCustomText.isNullOrBlank() ||
                 activeReactionEmoji.isNotBlank()
             val canBurnAss = selfTest.canUseFfmpegCaptions
             val assFile = if (wantsCaptions) {
@@ -247,6 +260,7 @@ object ClipRenderer {
                     fontNameOverride = opts.captionFont.takeIf { it.isNotBlank() },
                     hookLine = resolvedHookLine,
                     persistentTitle = resolvedPersistentTitle,
+                    customTextOverlay = resolvedCustomText,
                     emojiEnabled = opts.showEmojis,
                     wordOverrides = opts.wordOverrides,
                     reactionEmoji = activeReactionEmoji,
@@ -351,7 +365,8 @@ object ClipRenderer {
                     layoutPlan = layoutPlan,
                     assFile = if (burnAssThisTry) assFile else null,
                     fontsDir = fontsDir,
-                    encoder = encoder
+                    encoder = encoder,
+                    stripAudio = opts.removeAudio
                 )
                 onProgress(15, "Rendering clip ($effAspect, ${layoutPlan.layoutMode}, $encoder)...")
                 val res = MediaEngineManager.runFfmpeg(
@@ -698,7 +713,8 @@ object ClipRenderer {
         layoutPlan: FaceLayoutPlan,
         assFile: File?,
         fontsDir: File,
-        encoder: String
+        encoder: String,
+        stripAudio: Boolean = false
     ): List<String> {
         val vfChain = mutableListOf<String>()
 
@@ -747,7 +763,12 @@ object ClipRenderer {
             } else if (encoder == "mpeg4") {
                 addAll(listOf("-q:v", "5", "-pix_fmt", "yuv420p"))
             }
-            addAll(listOf("-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"))
+            if (stripAudio) {
+                add("-an")
+            } else {
+                addAll(listOf("-c:a", "aac", "-b:a", "128k"))
+            }
+            addAll(listOf("-movflags", "+faststart"))
             add(outFile.absolutePath)
         }
     }

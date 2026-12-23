@@ -1024,6 +1024,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 result.onSuccess { outcome ->
+                    com.example.core.render.ClipThumbnailLoader.evictForClip(appCtx, clip.id)
                     app.database.clipDao().upsertClip(
                         clip.copy(
                             filePath = outcome.outputFile.absolutePath,
@@ -1058,6 +1059,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _renderingClipId.value = null
             }
+        }
+    }
+
+    fun applyFrameToRun(
+        sourceClip: ClipEntity,
+        frameOptions: com.example.data.model.ClipEditOptions,
+        onResult: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val appCtx = getApplication<ClipMintApp>()
+            val runDir = Phase2PipelineRunner.getRunDir(appCtx, sourceClip.runId)
+            val clipsOutDir = File(runDir, "clips").apply { mkdirs() }
+            val runClips = clips.value.filter { it.runId == sourceClip.runId }
+            runClips.forEach { target ->
+                val existing = com.example.data.model.ClipEditOptions.loadForClip(clipsOutDir, target.id)
+                val updated = existing.copy(
+                    aspectRatio = frameOptions.aspectRatio,
+                    layoutMode = frameOptions.layoutMode,
+                    frameCropX = frameOptions.frameCropX,
+                    webcamBoxLeft = frameOptions.webcamBoxLeft,
+                    webcamBoxTop = frameOptions.webcamBoxTop,
+                    webcamBoxWidth = frameOptions.webcamBoxWidth,
+                    webcamBoxHeight = frameOptions.webcamBoxHeight
+                )
+                com.example.data.model.ClipEditOptions.saveForClip(clipsOutDir, target.id, updated)
+            }
+            onResult("Saved framing for ${runClips.size} clip(s) in this run.")
         }
     }
 
