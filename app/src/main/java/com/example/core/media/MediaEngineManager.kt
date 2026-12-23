@@ -213,6 +213,27 @@ object MediaEngineManager {
         val hasLibx264 = Regex("""\blibx264\b""").containsMatchIn(encodersRes.output)
         logBuilder.appendLine("Encoders exit=${encodersRes.exitCode} len=${encodersRes.output.length} h264_mediacodec=$hasMediaCodec libx264=$hasLibx264")
 
+        // Real 1-frame caption font burn test using filesDir/fonts + fonts.conf
+        val fontsDir = com.example.core.render.CaptionFontManager.ensureFontsInstalled(appCtx)
+        val fontsConf = com.example.core.render.CaptionFontManager.fontsConfFile(appCtx)
+        val installedFonts = com.example.core.render.CaptionFontManager.listInstalledFonts(appCtx)
+        val (fontTestPassed, fontTestDetail) = if (!hasSubtitles && !hasAss) {
+            false to "Skipped — FFmpeg subtitles/ass filter not available."
+        } else if (installedFonts.isEmpty()) {
+            false to "No .ttf/.otf font files found in ${fontsDir.absolutePath}."
+        } else {
+            runCaptionFontBurnTest(
+                appCtx = appCtx,
+                binary = workingBinary,
+                ldPath = ldPath,
+                fontsDir = fontsDir,
+                fontsConf = fontsConf,
+                installedCount = installedFonts.size,
+                logBuilder = logBuilder
+            )
+        }
+        logBuilder.appendLine("CAPTION_FONT_TEST=${if (fontTestPassed) "PASS" else "FAIL"}|$fontTestDetail")
+
         SelfTestReport(
             completed = true,
             checkedAtMillis = System.currentTimeMillis(),
@@ -227,8 +248,113 @@ object MediaEngineManager {
             hasH264MediaCodec = hasMediaCodec,
             hasLibx264 = hasLibx264,
             ffmpegError = null,
-            rawDetails = logBuilder.toString().trim()
+            rawDetails = logBuilder.toString().trim(),
+            captionFontCheckDone = true,
+            captionFontFound = fontTestPassed,
+            captionFontDetail = fontTestDetail
         )
+    }
+
+    private fun runCaptionFontBurnTest(
+        appCtx: Context,
+        binary: File,
+        ldPath: String,
+        fontsDir: File,
+        fontsConf: File,
+        installedCount: Int,
+        logBuilder: StringBuilder
+    ): Pair<Boolean, String> {
+        val testFontName = "Montserrat Black"
+        val tmpAss = File(appCtx.cacheDir, "selftest_font.ass")
+        val tmpPng = File(appCtx.cacheDir, "selftest_font.png")
+        return try {
+            val assContent = """
+                [Script Info]
+                ScriptType: v4.00+
+                PlayResX: 640
+                PlayResY: 360
+
+                [V4+ Styles]
+                Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+                Style: Default,$testFontName,48,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,5,20,20,20,1
+
+                [Events]
+                Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+                Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,FONT TEST
+            """.trimIndent()
+            tmpAss.writeText(assContent, Charsets.UTF_8)
+            if (tmpPng.exists()) tmpPng.delete()
+
+            val subFilter = com.example.core.render.CaptionFontManager.buildSubtitlesFilter(tmpAss, fontsDir)
+            val env = mapOf(
+                "FONTCONFIG_FILE" to fontsConf.absolutePath,
+                "FONTCONFIG_PATH" to appCtx.filesDir.absolutePath,
+                "HOME" to appCtx.cacheDir.absolutePath,
+                "TMPDIR" to appCtx.cacheDir.absolutePath
+            )
+            val res = execBinary(
+                binary = binary,
+                ldLibraryPath = ldPath,
+                args = listOf(
+                    "-y", "-hide_banner", "-v", "verbose",
+                    "-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.2:r=5",
+                    "-vf", subFilter,
+                    "-frames:v", "1",
+                    tmpPng.absolutePath
+                ),
+                timeoutSec = 15,
+                maxChars = 40_000,
+                extraEnv = env
+            )
+            val fontSelectLine = res.output.lineSequence()
+                .firstOrNull { it.contains("fontselect:", ignoreCase = true) }
+                ?.trim()
+                .orEmpty()
+            val libassLines = res.output.lineSequence()
+                .filter {
+                    it.contains("Parsed_subtitles", ignoreCase = true) ||
+                        it.contains("fontselect:", ignoreCase = true) ||
+                        it.contains("libass", ignoreCase = true) ||
+                        it.contains("font", ignoreCase = true)
+                }
+                .take(8)
+                .joinToString("\n")
+            if (libassLines.isNotBlank()) {
+                logBuilder.appendLine("Caption burn log:\n$libassLines")
+            }
+
+            val frameOk = res.exitCode == 0 && tmpPng.exists() && tmpPng.length() > 100L
+            if (!frameOk) {
+                val errSnippet = res.output.lineSequence()
+                    .filter { it.isNotBlank() }
+                    .toList()
+                    .takeLast(3)
+                    .joinToString(" | ")
+                    .take(180)
+                return false to "Test burn failed (exit ${res.exitCode}): $errSnippet"
+            }
+
+            val matchedBundledFont = fontSelectLine.contains("montserrat", ignoreCase = true) ||
+                fontSelectLine.contains(fontsDir.absolutePath, ignoreCase = true)
+            val missingFontWarning = res.output.contains("could not find font", ignoreCase = true) ||
+                res.output.contains("no fonts", ignoreCase = true) ||
+                res.output.contains("Glyph 0x", ignoreCase = true)
+
+            when {
+                matchedBundledFont -> true to "Found '$testFontName' ($installedCount fonts in filesDir/fonts). ${fontSelectLine.take(120)}"
+                fontSelectLine.isNotBlank() && !missingFontWarning ->
+                    false to "Fallback font used instead of '$testFontName' ($installedCount bundled): ${fontSelectLine.take(140)}"
+                missingFontWarning ->
+                    false to "Font '$testFontName' not found by libass ($installedCount files in filesDir/fonts)."
+                else ->
+                    true to "Test frame burned OK with fontsdir ($installedCount fonts installed). libass did not log fontselect line."
+            }
+        } catch (t: Throwable) {
+            false to "Caption font test error: ${t.message ?: t.javaClass.simpleName}"
+        } finally {
+            try { tmpAss.delete() } catch (_: Throwable) {}
+            try { tmpPng.delete() } catch (_: Throwable) {}
+        }
     }
 
     suspend fun updateYtDlp(context: Context): YtDlpUpdateResult = withContext(Dispatchers.IO) {
@@ -280,11 +406,15 @@ object MediaEngineManager {
         val watchdog: java.util.Timer? = null
         var timer: java.util.Timer? = watchdog
         try {
+            com.example.core.render.CaptionFontManager.ensureFontsInstalled(context)
+            val fontsConf = com.example.core.render.CaptionFontManager.fontsConfFile(context)
             val pb = ProcessBuilder(command).redirectErrorStream(true)
             val env = pb.environment()
             env["LD_LIBRARY_PATH"] = buildLibraryPath(context, binary)
             env["HOME"] = context.cacheDir.absolutePath
             env["TMPDIR"] = context.cacheDir.absolutePath
+            env["FONTCONFIG_FILE"] = fontsConf.absolutePath
+            env["FONTCONFIG_PATH"] = context.filesDir.absolutePath
             process = pb.start()
             val startedProcess = process
             activeProcesses[processId] = startedProcess
@@ -363,7 +493,8 @@ object MediaEngineManager {
         ldLibraryPath: String,
         args: List<String>,
         timeoutSec: Long,
-        maxChars: Int = 80_000
+        maxChars: Int = 80_000,
+        extraEnv: Map<String, String> = emptyMap()
     ): FfmpegResult {
         val command = buildList {
             add(binary.absolutePath)
@@ -376,6 +507,7 @@ object MediaEngineManager {
             val env = pb.environment()
             if (ldLibraryPath.isNotBlank()) env["LD_LIBRARY_PATH"] = ldLibraryPath
             env["HOME"] = binary.parentFile?.absolutePath ?: "/data/local/tmp"
+            extraEnv.forEach { (k, v) -> env[k] = v }
             process = pb.start()
 
             val readerThread = Thread {

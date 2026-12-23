@@ -30,25 +30,25 @@ object AssCaptionGenerator {
 
     val PRESETS: Map<String, CaptionPresetStyle> = linkedMapOf(
         "bold" to CaptionPresetStyle(
-            id = "bold", label = "Bold", fontName = "Montserrat Black", fontFile = "Montserrat-Black.ttf",
+            id = "bold", label = "Bold", fontName = "Montserrat Black", fontFile = "montserrat_black.ttf",
             sizeFraction = 0.084, outlineFraction = 0.0095, shadowFraction = 0.004, spacing = 0,
             primaryHex = "FFFFFF", activeHex = "FFE14D", edgeHex = "000000",
             upperCase = true, wordsPerLine = 3, maxChars = 18, popEffect = true, opaqueBox = false
         ),
         "punch" to CaptionPresetStyle(
-            id = "punch", label = "Punch", fontName = "Anton", fontFile = "Anton-Regular.ttf",
+            id = "punch", label = "Punch", fontName = "Anton", fontFile = "anton.ttf",
             sizeFraction = 0.112, outlineFraction = 0.0085, shadowFraction = 0.006, spacing = 1,
             primaryHex = "FFFFFF", activeHex = "4DFF7C", edgeHex = "000000",
             upperCase = true, wordsPerLine = 2, maxChars = 14, popEffect = true, opaqueBox = false
         ),
         "clean" to CaptionPresetStyle(
-            id = "clean", label = "Clean", fontName = "Montserrat ExtraBold", fontFile = "Montserrat-ExtraBold.ttf",
+            id = "clean", label = "Clean", fontName = "Montserrat ExtraBold", fontFile = "montserrat_extrabold.ttf",
             sizeFraction = 0.056, outlineFraction = 0.013, shadowFraction = 0.0, spacing = 0,
             primaryHex = "FFFFFF", activeHex = "FFD54A", edgeHex = "000000",
             upperCase = false, wordsPerLine = 5, maxChars = 30, popEffect = false, opaqueBox = true
         ),
         "comic" to CaptionPresetStyle(
-            id = "comic", label = "Comic", fontName = "Bangers", fontFile = "Bangers-Regular.ttf",
+            id = "comic", label = "Comic", fontName = "Bangers", fontFile = "bangers.ttf",
             sizeFraction = 0.104, outlineFraction = 0.0095, shadowFraction = 0.005, spacing = 2,
             primaryHex = "FFFFFF", activeHex = "FFD43B", edgeHex = "3B1F6E",
             upperCase = true, wordsPerLine = 3, maxChars = 18, popEffect = true, opaqueBox = false

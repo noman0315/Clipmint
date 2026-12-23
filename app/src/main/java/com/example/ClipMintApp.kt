@@ -28,5 +28,15 @@ class ClipMintApp : Application() {
         }
         settingsRepository = SettingsRepository(this)
         database = AppDatabase.getInstance(this)
+        Thread({
+            try {
+                com.example.core.render.CaptionFontManager.ensureFontsInstalled(this)
+            } catch (_: Throwable) {
+                // Retry automatically inside MediaEngineManager / ClipRenderer if needed
+            }
+        }, "clipmint_font_init").apply {
+            isDaemon = true
+            start()
+        }
     }
 }

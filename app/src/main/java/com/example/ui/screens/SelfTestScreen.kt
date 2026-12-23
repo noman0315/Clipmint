@@ -349,6 +349,12 @@ fun SelfTestScreen(
                         detail = if (report.hasLibx264) "Available as reliable fallback"
                         else "Not reported in -encoders"
                     )
+                    CheckRow(
+                        label = "Caption font burn test",
+                        passed = report.resolvedCaptionFontFound,
+                        warnOnly = !report.resolvedCaptionFontCheckDone,
+                        detail = report.resolvedCaptionFontDetail
+                    )
                 }
             }
 

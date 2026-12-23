@@ -400,6 +400,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             )
                             renderedCount++
+                            outcome.fallbackWarning?.let { warn ->
+                                lastRenderErr = "Clip #${clip.rank}: $warn"
+                                _renderMessage.value = lastRenderErr
+                            }
                         }.onFailure { err ->
                             lastRenderErr = "Clip #${clip.rank}: ${err.message}"
                             _renderMessage.value = lastRenderErr
@@ -413,10 +417,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _renderingClipId.value = null
                 }
 
-                val summary = if (lastRenderErr != null && renderedCount < savedEntities.size) {
-                    "Done: $renderedCount/${savedEntities.size} rendered (tap 'Render pending' in Your Clips to retry). $lastRenderErr"
-                } else {
-                    "Done! $renderedCount/${savedEntities.size} Short(s) ready in Your Clips."
+                val summary = when {
+                    lastRenderErr != null && renderedCount < savedEntities.size ->
+                        "Done: $renderedCount/${savedEntities.size} rendered (tap 'Render pending' in Your Clips to retry). $lastRenderErr"
+                    lastRenderErr != null ->
+                        "Done: $renderedCount/${savedEntities.size} rendered with warning. $lastRenderErr"
+                    else ->
+                        "Done! $renderedCount/${savedEntities.size} Short(s) ready in Your Clips."
                 }
                 _rankingStatus.value = summary
                 _renderMessage.value = summary
@@ -526,6 +533,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                         done++
+                        outcome.fallbackWarning?.let { warn ->
+                            lastErr = "Clip #${clip.rank}: $warn"
+                            _renderMessage.value = lastErr
+                        }
                     }.onFailure { err ->
                         lastErr = "Clip #${clip.rank}: ${err.message}"
                     }
@@ -533,8 +544,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         kotlinx.coroutines.delay(300L)
                     }
                 }
-                val msg = if (lastErr != null && done < pending.size) {
-                    "Rendered $done/${pending.size}. Last issue: $lastErr"
+                val msg = if (lastErr != null) {
+                    "Rendered $done/${pending.size}. $lastErr"
                 } else {
                     "Rendered $done/${pending.size} pending clip(s)!"
                 }
@@ -996,10 +1007,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val extrasNote = if (outcome.appliedExtras.isNotEmpty()) {
                         " • ${outcome.appliedExtras.joinToString(", ")}"
                     } else ""
-                    val msg = if (outcome.captionsBurned) {
-                        "Rendered with captions (${outcome.encoderUsed})$extrasNote."
-                    } else {
-                        "Rendered (${outcome.encoderUsed}; captions skipped)$extrasNote."
+                    val msg = when {
+                        outcome.fallbackWarning != null ->
+                            "Rendered (${outcome.encoderUsed}) — ${outcome.fallbackWarning}"
+                        outcome.captionsBurned ->
+                            "Rendered with captions (${outcome.encoderUsed})$extrasNote."
+                        else ->
+                            "Rendered (${outcome.encoderUsed}; captions skipped)$extrasNote."
                     }
                     _renderMessage.value = msg
                     com.example.core.media.PipelineForegroundService.finish(appCtx, "ClipMint rendered #${clip.rank}", msg)
@@ -1159,16 +1173,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveApiKey(provider: AiProvider, key: String) {
         viewModelScope.launch {
             settingsRepo.saveApiKey(provider, key)
+            LlmClient.resetCaches()
             _keyTestResults.update { it - provider }
         }
     }
 
     fun saveSpareGeminiKeys(rawLines: String) {
-        viewModelScope.launch { settingsRepo.saveSpareGeminiKeys(rawLines) }
+        viewModelScope.launch {
+            settingsRepo.saveSpareGeminiKeys(rawLines)
+            LlmClient.resetCaches()
+        }
     }
 
     fun saveSpareGroqKeys(rawLines: String) {
-        viewModelScope.launch { settingsRepo.saveSpareGroqKeys(rawLines) }
+        viewModelScope.launch {
+            settingsRepo.saveSpareGroqKeys(rawLines)
+            LlmClient.resetCaches()
+        }
     }
 
     fun savePexelsKey(key: String) {
@@ -1180,7 +1201,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveModelId(provider: AiProvider, modelId: String) {
-        viewModelScope.launch { settingsRepo.saveModelId(provider, modelId) }
+        viewModelScope.launch {
+            settingsRepo.saveModelId(provider, modelId)
+            LlmClient.resetCaches()
+        }
     }
 
     fun saveOllamaBaseUrl(url: String) {

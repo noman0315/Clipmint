@@ -13,12 +13,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
  * Fallback audio transcription using Gemini inline audio input.
- * Supports automatic model fallback (503/429/404/400), Retry-After backoff,
- * `x-goog-api-key` header, thinking-part filtering, and real error messages.
+ * Fixes HTTP 400 causes: adds role: "user", strips invisible key chars & `models/` prefix,
+ * detects true MIME type, caps inline payload at 12 MB (Base64 < 16 MB), falls back to live
+ * discovered Gemini models, and surfaces full API error details.
  */
 object GeminiAudioTranscriber {
     private val client = OkHttpClient.Builder()
@@ -38,9 +40,12 @@ object GeminiAudioTranscriber {
         if (cleanKey.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Gemini API key is required."))
         }
-        if (audioFile.length() > 14L * 1024L * 1024L) {
+        // Inline Base64 adds ~33% overhead; Gemini rejects requests >= 20 MB total with HTTP 400
+        if (audioFile.length() > 12L * 1024L * 1024L) {
             return@withContext Result.failure(
-                IllegalArgumentException("Chunk too large for Gemini inline audio (>14 MB). Use Groq Whisper or shorter chunks.")
+                IllegalArgumentException(
+                    "Audio chunk too large for Gemini inline audio (${audioFile.length() / (1024 * 1024)} MB > 12 MB). Use Groq Whisper or shorter chunks."
+                )
             )
         }
         val base64Audio = try {
@@ -49,6 +54,16 @@ object GeminiAudioTranscriber {
             return@withContext Result.failure(
                 IllegalStateException("Failed to read audio chunk: ${t.message ?: t.javaClass.simpleName}")
             )
+        }
+
+        val mimeType = when (audioFile.extension.lowercase()) {
+            "flac" -> "audio/flac"
+            "m4a", "mp4" -> "audio/mp4"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "ogg", "opus" -> "audio/ogg"
+            "aac" -> "audio/aac"
+            else -> "audio/flac"
         }
 
         val langHint = if (languageCode == "auto") "auto-detected" else languageCode
@@ -61,61 +76,87 @@ object GeminiAudioTranscriber {
         val bodyJson = JSONObject().put(
             "contents",
             JSONArray().put(
-                JSONObject().put(
-                    "parts",
-                    JSONArray()
-                        .put(JSONObject().put("text", prompt))
-                        .put(
-                            JSONObject().put(
-                                "inlineData",
-                                JSONObject()
-                                    .put("mimeType", "audio/flac")
-                                    .put("data", base64Audio)
+                JSONObject()
+                    .put("role", "user")
+                    .put(
+                        "parts",
+                        JSONArray()
+                            .put(JSONObject().put("text", prompt))
+                            .put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject()
+                                        .put("mimeType", mimeType)
+                                        .put("data", base64Audio)
+                                )
                             )
-                        )
-                )
+                    )
             )
         )
         val payloadBytes = bodyJson.toString()
-        val models = LlmClient.candidateModels(AiProvider.GEMINI, modelId)
+        val queue = ArrayDeque(LlmClient.candidateModels(AiProvider.GEMINI, modelId))
+        val tried = mutableSetOf<String>()
+        var discoveredLive = false
         val errorLog = linkedSetOf<String>()
 
-        for ((idx, model) in models.withIndex()) {
-            if (idx > 0) {
+        while (queue.isNotEmpty() && tried.size < 8) {
+            val model = queue.removeFirst()
+            if (!tried.add(model)) continue
+
+            if (tried.size > 1) {
                 onStatus?.invoke("Gemini Audio switching to $model...")
             }
+            var useQueryKeyAuth = false
             var attempt = 0
             while (attempt < 2) {
                 attempt++
                 try {
-                    val req = Request.Builder()
-                        .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-                        .header("x-goog-api-key", cleanKey)
+                    val baseUrl = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+                    val reqBuilder = Request.Builder()
+                    if (useQueryKeyAuth) {
+                        val enc = URLEncoder.encode(cleanKey, "UTF-8")
+                        reqBuilder.url("$baseUrl?key=$enc")
+                    } else {
+                        reqBuilder.url(baseUrl).header("x-goog-api-key", cleanKey)
+                    }
+                    val req = reqBuilder
                         .post(payloadBytes.toRequestBody("application/json".toMediaType()))
                         .build()
 
                     client.newCall(req).execute().use { resp ->
                         val raw = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
-                            val detail = LlmClient.extractApiErrorMessage(raw)
+                            val detail = LlmClient.extractApiErrorMessage(raw, cleanKey)
                             val lower = detail.lowercase()
                             val msg = "Gemini Audio ($model): HTTP ${resp.code}" +
                                 if (detail.isNotBlank()) " - $detail" else ""
                             if (errorLog.size < 3) errorLog.add(msg)
 
+                            if (resp.code == 400 && !useQueryKeyAuth &&
+                                (lower.contains("missing") || lower.contains("unregistered"))
+                            ) {
+                                useQueryKeyAuth = true
+                                return@use
+                            }
+
                             val isInvalidKey = resp.code in listOf(401, 403) ||
                                 lower.contains("api key not valid") ||
-                                lower.contains("api_key_invalid")
+                                lower.contains("api_key_invalid") ||
+                                lower.contains("api key expired")
                             if (isInvalidKey) {
                                 return@withContext Result.failure(IllegalStateException(msg))
                             }
-                            if ((resp.code == 429 || resp.code >= 500) && attempt == 1 && idx == 0) {
+                            if ((resp.code == 429 || resp.code >= 500) && attempt == 1 && tried.size == 1) {
                                 val retryAfter = (resp.header("Retry-After")?.toLongOrNull() ?: 2L).coerceIn(1L, 6L)
                                 onStatus?.invoke("Gemini HTTP ${resp.code} — retrying in ${retryAfter}s...")
                                 delay(retryAfter * 1_000L)
                                 return@use
                             }
-                            // Move to next fallback model on 503/429/404/400
+                            if (!discoveredLive && (resp.code == 400 || resp.code == 404)) {
+                                discoveredLive = true
+                                val live = LlmClient.discoverLiveModels(AiProvider.GEMINI, cleanKey)
+                                live.take(4).forEach { if (it !in tried) queue.addLast(it) }
+                            }
                             attempt = 2
                             return@use
                         }

@@ -67,7 +67,7 @@ object WhisperTranscriber {
      */
     suspend fun verifyGroqWhisperAccess(apiKey: String): WhisperTestResult =
         withContext(Dispatchers.IO) {
-            val trimmed = apiKey.trim().trim('"', '\'').replace(Regex("[\\r\\n\\s]+"), "")
+            val trimmed = apiKey.trim().trim('"', '\'').replace(Regex("[^\\x21-\\x7E]"), "")
             if (trimmed.isEmpty()) {
                 return@withContext WhisperTestResult.Error(
                     "Groq API key is missing. Add your gsk_... key in Settings to use Whisper."
@@ -137,7 +137,7 @@ object WhisperTranscriber {
         maxRetries: Int = 2,
         onStatus: ((String) -> Unit)? = null
     ): Result<TranscriptChunkResult> = withContext(Dispatchers.IO) {
-        val trimmed = apiKey.trim().trim('"', '\'').replace(Regex("[\\r\\n\\s]+"), "")
+        val trimmed = apiKey.trim().trim('"', '\'').replace(Regex("[^\\x21-\\x7E]"), "")
         if (trimmed.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Groq API key is required for Whisper."))
         }
@@ -176,8 +176,8 @@ object WhisperTranscriber {
                     .addFormDataPart("timestamp_granularities[]", "word")
                     .addFormDataPart("timestamp_granularities[]", "segment")
 
-                val lang = languageCode.trim().lowercase()
-                if (lang.isNotEmpty() && lang != "auto") {
+                val lang = languageCode.trim().lowercase().substringBefore('-').substringBefore('_')
+                if (lang.matches(Regex("^[a-z]{2}$"))) {
                     formBuilder.addFormDataPart("language", lang)
                 }
 

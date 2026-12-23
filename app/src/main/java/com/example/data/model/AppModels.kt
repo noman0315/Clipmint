@@ -146,8 +146,29 @@ data class SelfTestReport(
     val hasH264MediaCodec: Boolean = false,
     val hasLibx264: Boolean = false,
     val ffmpegError: String? = null,
-    val rawDetails: String = ""
+    val rawDetails: String = "",
+    val captionFontCheckDone: Boolean = false,
+    val captionFontFound: Boolean = false,
+    val captionFontDetail: String = ""
 ) {
+    private val rawFontTestLine: String?
+        get() = rawDetails.lineSequence()
+            .firstOrNull { it.startsWith("CAPTION_FONT_TEST=") }
+            ?.removePrefix("CAPTION_FONT_TEST=")
+
+    val resolvedCaptionFontCheckDone: Boolean
+        get() = captionFontCheckDone || rawFontTestLine != null
+
+    val resolvedCaptionFontFound: Boolean
+        get() = if (captionFontCheckDone) captionFontFound else rawFontTestLine?.startsWith("PASS|") == true
+
+    val resolvedCaptionFontDetail: String
+        get() = when {
+            captionFontDetail.isNotBlank() -> captionFontDetail
+            rawFontTestLine != null -> rawFontTestLine!!.substringAfter("|", rawFontTestLine!!)
+            else -> "Not checked yet — run self-test"
+        }
+
     val canUseFfmpegCaptions: Boolean
         get() = ffmpegFound && (hasLibassSubtitles || hasAssFilter)
 
@@ -209,7 +230,7 @@ data class AppSettings(
             addAll(spareRaw.split(Regex("[\\r\\n,;]+")))
         }
         for (raw in candidates) {
-            val clean = raw.trim().trim('"', '\'').replace(Regex("[\\r\\n\\s]+"), "")
+            val clean = raw.trim().trim('"', '\'').replace(Regex("[^\\x21-\\x7E]"), "")
             if (clean.length < 10) continue
             if (wrongPrefixes.any { clean.startsWith(it) }) continue
             if (clean !in this) add(clean)
@@ -217,7 +238,11 @@ data class AppSettings(
     }
 
     fun modelFor(provider: AiProvider): String =
-        modelIds[provider]?.trim()?.takeIf { it.isNotBlank() } ?: provider.defaultModel
+        modelIds[provider]
+            ?.replace(Regex("[^\\x21-\\x7E]"), "")
+            ?.removePrefix("models/")
+            ?.takeIf { it.isNotBlank() }
+            ?: provider.defaultModel
 }
 
 sealed interface KeyTestResult {

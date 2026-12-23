@@ -77,7 +77,7 @@ object ApiKeyTester {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val detail = LlmClient.extractApiErrorMessage(body)
+                    val detail = LlmClient.extractApiErrorMessage(body, trimmedKey)
                     val hint = when (response.code) {
                         400 -> "Bad request (HTTP 400)${if (detail.isNotBlank()) ": $detail" else " — check your key format."}"
                         401, 403 -> "Authentication rejected (HTTP ${response.code}). Check your key."
@@ -103,11 +103,21 @@ object ApiKeyTester {
                 val arr = root.optJSONArray("models") ?: return emptyList()
                 buildList {
                     for (i in 0 until arr.length()) {
-                        val name = arr.optJSONObject(i)?.optString("name").orEmpty()
-                            .removePrefix("models/")
-                        if (name.contains("gemini")) add(name)
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val name = obj.optString("name").orEmpty().removePrefix("models/")
+                        if (!LlmClient.isGeminiTextModel(name)) continue
+                        val methods = obj.optJSONArray("supportedGenerationMethods")
+                        val supportsGen = if (methods != null) {
+                            (0 until methods.length()).any { methods.optString(it) == "generateContent" }
+                        } else true
+                        if (supportsGen) add(name)
                     }
-                }.take(40)
+                }.sortedWith(
+                    compareByDescending<String> { it.contains("flash") && !it.contains("lite") }
+                        .thenByDescending { it.contains("flash") }
+                        .thenByDescending { it.contains("2.5") || it.contains("2.0") || it.contains("latest") }
+                        .thenBy { it }
+                ).take(20)
             }
             AiProvider.OLLAMA -> {
                 val arr = root.optJSONArray("models") ?: return emptyList()
@@ -117,6 +127,19 @@ object ApiKeyTester {
                         if (name.isNotBlank()) add(name)
                     }
                 }
+            }
+            AiProvider.GROQ -> {
+                val arr = root.optJSONArray("data") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optJSONObject(i)?.optString("id").orEmpty()
+                        if (LlmClient.isGroqChatModel(id)) add(id)
+                    }
+                }.sortedWith(
+                    compareByDescending<String> { it.contains("llama-3.3") || it.contains("gpt-oss") }
+                        .thenByDescending { it.contains("llama-3.1") || it.contains("qwen") }
+                        .thenBy { it }
+                ).take(25)
             }
             else -> {
                 val arr = root.optJSONArray("data") ?: return emptyList()

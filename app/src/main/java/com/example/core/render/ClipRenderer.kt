@@ -49,7 +49,8 @@ data class RenderOutcome(
     val layoutUsed: String,
     val captionsBurned: Boolean,
     val encoderUsed: String,
-    val appliedExtras: List<String> = emptyList()
+    val appliedExtras: List<String> = emptyList(),
+    val fallbackWarning: String? = null
 )
 
 object ClipRenderer {
@@ -75,6 +76,7 @@ object ClipRenderer {
                 return@withContext Result.failure(IllegalStateException("Source video file not found for rendering."))
             }
             request.outputDir.mkdirs()
+            val fontsDir = CaptionFontManager.ensureFontsInstalled(context)
 
             val opts = request.editOptions
             val sourceDuration = AudioProcessor.getMediaDurationSeconds(request.sourceVideo)
@@ -209,6 +211,11 @@ object ClipRenderer {
             }
 
             var lastError = "Render failed."
+            var editsFallbackError: String? = null
+            val missingLibassWarning = if (assFile != null && !canBurnAss) {
+                "Captions skipped: FFmpeg libass/subtitles filter is unavailable."
+            } else null
+
             for (encoder in encodersToTry) {
                 val burnAssThisTry = assFile != null && canBurnAss
 
@@ -226,6 +233,7 @@ object ClipRenderer {
                         outH = outH,
                         layoutPlan = layoutPlan,
                         assFile = if (burnAssThisTry) assFile else null,
+                        fontsDir = fontsDir,
                         encoder = encoder,
                         opts = opts,
                         sourceHasAudio = sourceHasAudio,
@@ -251,11 +259,13 @@ object ClipRenderer {
                                 layoutUsed = layoutPlan.layoutMode,
                                 captionsBurned = burnAssThisTry,
                                 encoderUsed = encoder,
-                                appliedExtras = appliedExtras
+                                appliedExtras = appliedExtras,
+                                fallbackWarning = missingLibassWarning
                             )
                         )
                     }
-                    lastError = "FFmpeg enhanced ($encoder) exit ${enhRes.exitCode}: ${enhRes.output.take(180)}"
+                    editsFallbackError = "Enhanced ($encoder) exit ${enhRes.exitCode}: ${compactFfmpegError(enhRes.output)}"
+                    lastError = editsFallbackError
                 }
 
                 // Attempt 2: Core layout + captions fallback (drops to 720p if 1080p fails)
@@ -272,6 +282,7 @@ object ClipRenderer {
                     outH = safeH,
                     layoutPlan = layoutPlan,
                     assFile = if (burnAssThisTry) assFile else null,
+                    fontsDir = fontsDir,
                     encoder = encoder
                 )
                 onProgress(15, "Rendering clip ($effAspect, ${layoutPlan.layoutMode}, $encoder)...")
@@ -285,22 +296,34 @@ object ClipRenderer {
                     onProgress(15 + (pct * 0.85).toInt(), "Rendering ($pct%)...")
                 }
                 if (res.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
+                    val warning = buildString {
+                        if (editsFallbackError != null) {
+                            append("Warning: fell back without edits (${editsFallbackError}).")
+                        }
+                        if (missingLibassWarning != null) {
+                            if (isNotEmpty()) append(" ")
+                            append(missingLibassWarning)
+                        }
+                    }.ifBlank { null }
                     return@withContext Result.success(
                         RenderOutcome(
                             outputFile = outFile,
                             layoutUsed = layoutPlan.layoutMode,
                             captionsBurned = burnAssThisTry,
                             encoderUsed = encoder,
-                            appliedExtras = emptyList()
+                            appliedExtras = emptyList(),
+                            fallbackWarning = warning
                         )
                     )
                 }
-                lastError = "FFmpeg ($encoder) exit ${res.exitCode}: ${res.output.take(200)}"
+                val coreErr = "Core ($encoder) exit ${res.exitCode}: ${compactFfmpegError(res.output)}"
+                lastError = coreErr
 
                 // Attempt 3: Plain 720p layout without captions
                 if (burnAssThisTry) {
                     if (outFile.exists()) outFile.delete()
                     val (plainW, plainH) = outputDimensions(effAspect, use720p = true)
+                    val plainLayout = layoutPlan.copy(layoutMode = if (layoutPlan.layoutMode == "stacked") "center" else layoutPlan.layoutMode)
                     val plainArgs = buildCoreFfmpegArgs(
                         sourceFile = request.sourceVideo,
                         outFile = outFile,
@@ -308,8 +331,9 @@ object ClipRenderer {
                         durationSeconds = rawDuration,
                         outW = plainW,
                         outH = plainH,
-                        layoutPlan = layoutPlan.copy(layoutMode = if (layoutPlan.layoutMode == "stacked") "center" else layoutPlan.layoutMode),
+                        layoutPlan = plainLayout,
                         assFile = null,
+                        fontsDir = fontsDir,
                         encoder = encoder
                     )
                     val plainRes = MediaEngineManager.runFfmpeg(
@@ -320,17 +344,19 @@ object ClipRenderer {
                         timeoutSeconds = 120L
                     ) { pct, _ -> onProgress(15 + (pct * 0.85).toInt(), "Rendering without captions ($pct%)...") }
                     if (plainRes.exitCode == 0 && outFile.exists() && outFile.length() > 10_000L) {
+                        val plainWarn = "Warning: rendered WITHOUT captions/edits (fallback). $coreErr"
                         return@withContext Result.success(
                             RenderOutcome(
                                 outputFile = outFile,
-                                layoutUsed = layoutPlan.layoutMode,
+                                layoutUsed = plainLayout.layoutMode,
                                 captionsBurned = false,
                                 encoderUsed = encoder,
-                                appliedExtras = emptyList()
+                                appliedExtras = emptyList(),
+                                fallbackWarning = plainWarn
                             )
                         )
                     }
-                    lastError = "FFmpeg plain ($encoder) exit ${plainRes.exitCode}: ${plainRes.output.take(200)}"
+                    lastError = "FFmpeg plain ($encoder) exit ${plainRes.exitCode}: ${compactFfmpegError(plainRes.output)}"
                 }
             }
             Result.failure(IllegalStateException(lastError))
@@ -368,6 +394,7 @@ object ClipRenderer {
         outH: Int,
         layoutPlan: FaceLayoutPlan,
         assFile: File?,
+        fontsDir: File,
         encoder: String,
         opts: ClipEditOptions,
         sourceHasAudio: Boolean,
@@ -522,7 +549,7 @@ object ClipRenderer {
 
         // Burn ASS captions last so text is always crisp on top of overlays/B-roll
         if (assFile != null) {
-            filters.add("[$vLabel]subtitles='${escapeFilterPath(assFile.absolutePath)}'[vsub]")
+            filters.add("[$vLabel]${CaptionFontManager.buildSubtitlesFilter(assFile, fontsDir)}[vsub]")
             vLabel = "vsub"
         }
 
@@ -594,6 +621,7 @@ object ClipRenderer {
         outH: Int,
         layoutPlan: FaceLayoutPlan,
         assFile: File?,
+        fontsDir: File,
         encoder: String
     ): List<String> {
         val vfChain = mutableListOf<String>()
@@ -602,8 +630,7 @@ object ClipRenderer {
             val topH = (outH * 0.44).roundToInt().let { if (it % 2 == 0) it else it + 1 }
             val botH = outH - topH
             val wb = layoutPlan.webcamBoxNorm
-            val assEscape = assFile?.let { escapeFilterPath(it.absolutePath) }
-            val subSuffix = if (assEscape != null) ",subtitles='$assEscape'" else ""
+            val subSuffix = if (assFile != null) ",${CaptionFontManager.buildSubtitlesFilter(assFile, fontsDir)}" else ""
             val filterComplex =
                 "[0:v]split=2[vtop][vbot];" +
                     "[vtop]crop=trunc(iw*${fmt(wb.width.toDouble())}/2)*2:trunc(ih*${fmt(wb.height.toDouble())}/2)*2:" +
@@ -631,7 +658,7 @@ object ClipRenderer {
         vfChain.add("scale=$outW:$outH:force_original_aspect_ratio=increase")
         vfChain.add("crop=$outW:$outH:(iw-$outW)*${fmt(cx.toDouble())}:(ih-$outH)/2")
         if (assFile != null) {
-            vfChain.add("subtitles='${escapeFilterPath(assFile.absolutePath)}'")
+            vfChain.add(CaptionFontManager.buildSubtitlesFilter(assFile, fontsDir))
         }
 
         return buildList {
@@ -687,8 +714,19 @@ object ClipRenderer {
         return "${cropPrefix}scale=$outW:$botH:force_original_aspect_ratio=decrease,pad=$outW:$botH:(ow-iw)/2:(oh-ih)/2:black[game]"
     }
 
-    private fun escapeFilterPath(path: String): String =
-        path.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    private fun compactFfmpegError(rawOutput: String): String {
+        val lines = rawOutput.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        val interesting = lines.filter {
+            it.contains("error", ignoreCase = true) ||
+                it.contains("invalid", ignoreCase = true) ||
+                it.contains("no such", ignoreCase = true) ||
+                it.contains("failed", ignoreCase = true) ||
+                it.contains("cannot", ignoreCase = true) ||
+                it.contains("unknown", ignoreCase = true)
+        }
+        val chosen = if (interesting.isNotEmpty()) interesting.takeLast(2) else lines.takeLast(2)
+        return chosen.joinToString(" | ").ifBlank { rawOutput }.take(220)
+    }
 
     private fun fmt(v: Double): String = String.format(java.util.Locale.US, "%.3f", v)
 
