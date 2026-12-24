@@ -33,11 +33,72 @@ data class NormRect(
  */
 object FaceLayoutAnalyzer {
 
+    internal fun isPortraitOrSquareSource(width: Int, height: Int, rotationDegrees: Int = 0): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val rot = ((rotationDegrees % 360) + 360) % 360
+        val displayW = if (rot == 90 || rot == 270) height else width
+        val displayH = if (rot == 90 || rot == 270) width else height
+        return displayW <= displayH * 1.05f
+    }
+
+    internal fun isWideOutputAspect(aspectRatio: String): Boolean {
+        val parts = aspectRatio.trim().lowercase().split(':', 'x')
+        if (parts.size == 2) {
+            val w = parts[0].trim().toFloatOrNull()
+            val h = parts[1].trim().toFloatOrNull()
+            if (w != null && h != null && h > 0f) {
+                return w > h * 1.05f
+            }
+        }
+        return false
+    }
+
+    internal fun resolveLayoutPlan(
+        requestedMode: String,
+        outputAspectRatio: String,
+        isSourcePortraitOrSquare: Boolean,
+        hasCustomWebcamBox: Boolean,
+        centersX: List<Float>,
+        centersY: List<Float>,
+        cornerBoxes: List<NormRect>
+    ): FaceLayoutPlan {
+        if (centersX.isEmpty()) {
+            return FaceLayoutPlan("center", facesDetected = 0)
+        }
+
+        val medianX = centersX.sorted()[centersX.size / 2]
+        val medianY = centersY.sorted()[centersY.size / 2]
+        val snappedX = if (kotlin.math.abs(medianX - 0.5f) < 0.12f) 0.5f else medianX
+
+        fun avgBox(boxes: List<NormRect>) = NormRect(
+            left = boxes.map { it.left }.average().toFloat(),
+            top = boxes.map { it.top }.average().toFloat(),
+            width = boxes.map { it.width }.average().toFloat(),
+            height = boxes.map { it.height }.average().toFloat()
+        )
+
+        val allowAutoSplit = !isWideOutputAspect(outputAspectRatio) && !isSourcePortraitOrSquare
+        return when {
+            requestedMode == "stacked" && cornerBoxes.isNotEmpty() && (hasCustomWebcamBox || allowAutoSplit) -> {
+                FaceLayoutPlan("stacked", medianX, medianY, avgBox(cornerBoxes), centersX.size)
+            }
+            requestedMode == "auto" && allowAutoSplit && cornerBoxes.isNotEmpty() -> {
+                FaceLayoutPlan("stacked", medianX, medianY, avgBox(cornerBoxes), centersX.size)
+            }
+            else -> {
+                // Dead zone around center so minor head jitter doesn't shift crop
+                FaceLayoutPlan("facetrack", snappedX, medianY, null, centersX.size)
+            }
+        }
+    }
+
     suspend fun analyzeClipLayout(
         sourceFile: File,
         startSeconds: Double,
         endSeconds: Double,
-        requestedMode: String = "auto"
+        requestedMode: String = "auto",
+        outputAspectRatio: String = "9:16",
+        hasCustomWebcamBox: Boolean = false
     ): FaceLayoutPlan = withContext(Dispatchers.IO) {
         if (requestedMode == "center") {
             return@withContext FaceLayoutPlan("center")
@@ -48,6 +109,14 @@ object FaceLayoutAnalyzer {
         try {
             retriever = MediaMetadataRetriever()
             retriever.setDataSource(sourceFile.absolutePath)
+
+            val metaWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val metaHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val metaRotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            var sourcePortraitOrSquare = if (metaWidth > 0 && metaHeight > 0) {
+                isPortraitOrSquareSource(metaWidth, metaHeight, metaRotation)
+            } else null
+
             detector = FaceDetection.getClient(
                 FaceDetectorOptions.Builder()
                     .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
@@ -59,7 +128,6 @@ object FaceLayoutAnalyzer {
             val centersX = mutableListOf<Float>()
             val centersY = mutableListOf<Float>()
             val cornerBoxes = mutableListOf<NormRect>()
-            val allFaceBoxes = mutableListOf<NormRect>()
 
             for (i in 0 until sampleCount) {
                 val tSec = startSeconds + (span * (i + 0.5) / sampleCount)
@@ -88,6 +156,9 @@ object FaceLayoutAnalyzer {
                 } else rawFrame
 
                 try {
+                    if (sourcePortraitOrSquare == null) {
+                        sourcePortraitOrSquare = isPortraitOrSquareSource(frame.width, frame.height, 0)
+                    }
                     val imgW = frame.width.toFloat().coerceAtLeast(1f)
                     val imgH = frame.height.toFloat().coerceAtLeast(1f)
                     val faces = detectFaces(detector, frame)
@@ -108,7 +179,6 @@ object FaceLayoutAnalyzer {
                         width = normW,
                         height = normH
                     )
-                    allFaceBoxes.add(faceCrop)
 
                     // Face near an edge/corner with webcam-like size suggests a streamer/PC cam overlay
                     val onEdgeOrCorner = cx < 0.38f || cx > 0.62f || cy < 0.42f || cy > 0.58f
@@ -120,42 +190,15 @@ object FaceLayoutAnalyzer {
                 }
             }
 
-            if (centersX.isEmpty()) {
-                return@withContext FaceLayoutPlan("center", facesDetected = 0)
-            }
-
-            val medianX = centersX.sorted()[centersX.size / 2]
-            val medianY = centersY.sorted()[centersY.size / 2]
-
-            fun avgBox(boxes: List<NormRect>) = NormRect(
-                left = boxes.map { it.left }.average().toFloat(),
-                top = boxes.map { it.top }.average().toFloat(),
-                width = boxes.map { it.width }.average().toFloat(),
-                height = boxes.map { it.height }.average().toFloat()
+            resolveLayoutPlan(
+                requestedMode = requestedMode,
+                outputAspectRatio = outputAspectRatio,
+                isSourcePortraitOrSquare = sourcePortraitOrSquare ?: false,
+                hasCustomWebcamBox = hasCustomWebcamBox,
+                centersX = centersX,
+                centersY = centersY,
+                cornerBoxes = cornerBoxes
             )
-
-            when {
-                requestedMode == "stacked" -> {
-                    val chosen = when {
-                        cornerBoxes.isNotEmpty() -> avgBox(cornerBoxes)
-                        allFaceBoxes.isNotEmpty() -> avgBox(allFaceBoxes)
-                        else -> null
-                    }
-                    if (chosen != null) {
-                        FaceLayoutPlan("stacked", medianX, medianY, chosen, centersX.size)
-                    } else {
-                        FaceLayoutPlan("center", facesDetected = 0)
-                    }
-                }
-                requestedMode == "auto" && cornerBoxes.isNotEmpty() -> {
-                    FaceLayoutPlan("stacked", medianX, medianY, avgBox(cornerBoxes), centersX.size)
-                }
-                else -> {
-                    // Dead zone around center so minor head jitter doesn't shift crop
-                    val snappedX = if (kotlin.math.abs(medianX - 0.5f) < 0.12f) 0.5f else medianX
-                    FaceLayoutPlan("facetrack", snappedX, medianY, null, centersX.size)
-                }
-            }
         } catch (_: Throwable) {
             FaceLayoutPlan("center")
         } finally {

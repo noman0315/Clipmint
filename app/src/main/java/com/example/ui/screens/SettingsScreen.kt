@@ -68,6 +68,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.AiProvider
 import com.example.data.model.AppLanguage
@@ -780,6 +781,11 @@ fun SettingsScreen(
                     Icon(Icons.Filled.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(stringResource(R.string.settings_about), style = MaterialTheme.typography.titleMedium)
                 }
+                Text(
+                    text = stringResource(R.string.settings_about_version, BuildConfig.VERSION_NAME),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Text(
                     text = stringResource(R.string.settings_about_mit),
                     style = MaterialTheme.typography.bodySmall,

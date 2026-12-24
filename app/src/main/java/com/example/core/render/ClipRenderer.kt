@@ -104,13 +104,6 @@ object ClipRenderer {
             val effLayout = opts.layoutMode.ifBlank { request.layoutMode }
             val (outW, outH) = outputDimensions(effAspect, request.target720p)
 
-            onProgress(5, "Analyzing framing with ML Kit...")
-            val baseLayout = FaceLayoutAnalyzer.analyzeClipLayout(
-                sourceFile = request.sourceVideo,
-                startSeconds = effStart,
-                endSeconds = effEnd,
-                requestedMode = effLayout
-            )
             // Preserve ML Kit's detected webcam face box / facetrack center unless the user moved/resized it
             val hasCustomWebcamBox =
                 kotlin.math.abs(opts.webcamBoxLeft - 0.68f) > 0.01f ||
@@ -118,6 +111,16 @@ object ClipRenderer {
                     kotlin.math.abs(opts.webcamBoxWidth - 0.28f) > 0.01f ||
                     kotlin.math.abs(opts.webcamBoxHeight - 0.28f) > 0.01f
             val hasCustomCropX = kotlin.math.abs(opts.frameCropX - 0.5f) > 0.01f
+
+            onProgress(5, "Analyzing framing with ML Kit...")
+            val baseLayout = FaceLayoutAnalyzer.analyzeClipLayout(
+                sourceFile = request.sourceVideo,
+                startSeconds = effStart,
+                endSeconds = effEnd,
+                requestedMode = effLayout,
+                outputAspectRatio = effAspect,
+                hasCustomWebcamBox = hasCustomWebcamBox
+            )
 
             val layoutPlan = when {
                 effLayout == "stacked" && hasCustomWebcamBox -> {

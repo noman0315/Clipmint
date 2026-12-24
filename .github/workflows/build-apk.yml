@@ -53,9 +53,11 @@ jobs:
             APK_NAME="ClipMint-${GITHUB_REF_NAME}.apk"
             IS_TAG="true"
           else
-            TAG="latest"
-            TITLE="ClipMint Latest Test Build"
-            APK_NAME="ClipMint-latest.apk"
+            APP_VERSION="$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -n1 | cut -d'"' -f2)"
+            APP_VERSION="${APP_VERSION:-1.1}"
+            TAG="v${APP_VERSION}"
+            TITLE="ClipMint v${APP_VERSION}"
+            APK_NAME="ClipMint-v${APP_VERSION}.apk"
             IS_TAG="false"
           fi
           mkdir -p release-assets
@@ -65,27 +67,25 @@ jobs:
           echo "apk_path=release-assets/${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "is_tag=${IS_TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Move rolling latest tag
+      - name: Ensure release tag points to this commit
         if: steps.release_meta.outputs.is_tag != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f latest "$GITHUB_SHA"
-          git push -f origin latest
+          git tag -f "${{ steps.release_meta.outputs.tag }}" "$GITHUB_SHA"
+          git push -f origin "${{ steps.release_meta.outputs.tag }}"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.title }}
-          body: |
-            Download the `.apk` file below and open it on your Android phone to install or update ClipMint.
-            Commit: `${{ github.sha }}`
+          body_path: RELEASE_NOTES.md
           files: ${{ steps.release_meta.outputs.apk_path }}
           prerelease: false
           make_latest: "true"
           fail_on_unmatched_files: true
-          generate_release_notes: ${{ steps.release_meta.outputs.is_tag == 'true' }}
+          generate_release_notes: false
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

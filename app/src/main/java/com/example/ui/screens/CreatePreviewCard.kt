@@ -62,6 +62,7 @@ import com.example.core.ranking.ParsedPromptOptions
 import com.example.core.ranking.PromptParser
 import com.example.core.render.AssCaptionGenerator
 import com.example.core.render.ClipRenderer
+import com.example.core.render.FaceLayoutAnalyzer
 import com.example.data.local.CreateEditDefaults
 import com.example.data.model.VideoQuality
 import com.example.ui.theme.ClipMintCardShape
@@ -160,7 +161,10 @@ fun CreatePreviewCard(
     }
     val frameRatio = remember(effectiveAspectRatio) { ratioFloat(effectiveAspectRatio) }
     val isStream = effectiveKind == "stream"
-    val isSplitScreen = !captionsOnly && (
+    val isWideOutput = remember(effectiveAspectRatio) {
+        FaceLayoutAnalyzer.isWideOutputAspect(effectiveAspectRatio)
+    }
+    val isSplitScreen = !captionsOnly && !isWideOutput && (
         editDefaults.layoutMode == "stacked" ||
             (editDefaults.layoutMode == "auto" && isStream)
         )
