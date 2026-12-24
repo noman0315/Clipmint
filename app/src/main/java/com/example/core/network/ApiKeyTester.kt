@@ -10,8 +10,8 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Tests user-supplied API keys directly against provider model listing endpoints
- * and returns available model IDs. Never logs or prints API keys.
+ * Tests Gemini and Groq API keys directly against provider model listing endpoints
+ * and returns active model IDs sorted with current models first. Never logs API keys.
  */
 object ApiKeyTester {
     private val client = OkHttpClient.Builder()
@@ -21,11 +21,10 @@ object ApiKeyTester {
 
     suspend fun testKey(
         provider: AiProvider,
-        apiKey: String,
-        ollamaBaseUrl: String
+        apiKey: String
     ): KeyTestResult = withContext(Dispatchers.IO) {
         val trimmedKey = LlmClient.sanitizeToken(apiKey)
-        if (provider.requiresKey && trimmedKey.isEmpty()) {
+        if (trimmedKey.isEmpty()) {
             return@withContext KeyTestResult.Invalid("Enter an API key first.")
         }
 
@@ -42,36 +41,6 @@ object ApiKeyTester {
                     .header("Authorization", "Bearer $trimmedKey")
                     .get()
                     .build()
-
-                AiProvider.OPENROUTER -> Request.Builder()
-                    .url("https://openrouter.ai/api/v1/models")
-                    .header("Authorization", "Bearer $trimmedKey")
-                    .get()
-                    .build()
-
-                AiProvider.OPENAI -> Request.Builder()
-                    .url("https://api.openai.com/v1/models")
-                    .header("Authorization", "Bearer $trimmedKey")
-                    .get()
-                    .build()
-
-                AiProvider.ANTHROPIC -> Request.Builder()
-                    .url("https://api.anthropic.com/v1/models")
-                    .header("x-api-key", trimmedKey)
-                    .header("anthropic-version", "2023-06-01")
-                    .get()
-                    .build()
-
-                AiProvider.OLLAMA -> {
-                    val cleanBase = ollamaBaseUrl.trim().trimEnd('/')
-                    if (!cleanBase.startsWith("http://") && !cleanBase.startsWith("https://")) {
-                        return@withContext KeyTestResult.Invalid("Ollama URL must start with http:// or https://")
-                    }
-                    Request.Builder()
-                        .url("$cleanBase/api/tags")
-                        .get()
-                        .build()
-                }
             }
 
             client.newCall(request).execute().use { response ->
@@ -101,7 +70,7 @@ object ApiKeyTester {
         when (provider) {
             AiProvider.GEMINI -> {
                 val arr = root.optJSONArray("models") ?: return emptyList()
-                buildList {
+                val raw = buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
                         val name = obj.optString("name").orEmpty().removePrefix("models/")
@@ -112,43 +81,18 @@ object ApiKeyTester {
                         } else true
                         if (supportsGen) add(name)
                     }
-                }.sortedWith(
-                    compareByDescending<String> { it.contains("flash") && !it.contains("lite") }
-                        .thenByDescending { it.contains("flash") }
-                        .thenByDescending { it.contains("2.5") || it.contains("2.0") || it.contains("latest") }
-                        .thenBy { it }
-                ).take(20)
-            }
-            AiProvider.OLLAMA -> {
-                val arr = root.optJSONArray("models") ?: return emptyList()
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val name = arr.optJSONObject(i)?.optString("name").orEmpty()
-                        if (name.isNotBlank()) add(name)
-                    }
                 }
+                LlmClient.sortGeminiModels(raw).take(20)
             }
             AiProvider.GROQ -> {
                 val arr = root.optJSONArray("data") ?: return emptyList()
-                buildList {
+                val raw = buildList {
                     for (i in 0 until arr.length()) {
                         val id = arr.optJSONObject(i)?.optString("id").orEmpty()
                         if (LlmClient.isGroqChatModel(id)) add(id)
                     }
-                }.sortedWith(
-                    compareByDescending<String> { it.contains("llama-3.3") || it.contains("gpt-oss") }
-                        .thenByDescending { it.contains("llama-3.1") || it.contains("qwen") }
-                        .thenBy { it }
-                ).take(25)
-            }
-            else -> {
-                val arr = root.optJSONArray("data") ?: return emptyList()
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val id = arr.optJSONObject(i)?.optString("id").orEmpty()
-                        if (id.isNotBlank()) add(id)
-                    }
-                }.sorted().take(60)
+                }
+                LlmClient.sortGroqModels(raw).take(25)
             }
         }
     } catch (_: Exception) {

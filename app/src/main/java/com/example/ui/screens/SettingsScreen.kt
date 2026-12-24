@@ -97,7 +97,6 @@ fun SettingsScreen(
     onSavePexelsKey: (String) -> Unit,
     onSavePixabayKey: (String) -> Unit,
     onSaveModelId: (AiProvider, String) -> Unit,
-    onSaveOllamaUrl: (String) -> Unit,
     onSetTranscriptionEngine: (TranscriptionEngine) -> Unit,
     onSetChunkConfig: (Int, Int) -> Unit,
     onSetVideoEncoder: (VideoEncoderMode) -> Unit,
@@ -114,17 +113,24 @@ fun SettingsScreen(
     onDeleteProfile: (com.example.data.local.ChannelProfileEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
-    var editingProvider by remember(settings.primaryProvider) { mutableStateOf(settings.primaryProvider) }
-    var keyDraft by remember(editingProvider, settings.apiKeys[editingProvider]) {
-        mutableStateOf(settings.apiKeys[editingProvider].orEmpty())
+    var geminiKeyDraft by remember(settings.apiKeys[AiProvider.GEMINI]) {
+        mutableStateOf(settings.apiKeys[AiProvider.GEMINI].orEmpty())
     }
-    var modelDraft by remember(editingProvider, settings.modelIds[editingProvider]) {
-        mutableStateOf(settings.modelFor(editingProvider))
+    var groqKeyDraft by remember(settings.apiKeys[AiProvider.GROQ]) {
+        mutableStateOf(settings.apiKeys[AiProvider.GROQ].orEmpty())
     }
-    var showKey by remember { mutableStateOf(false) }
+    var geminiModelDraft by remember(settings.modelIds[AiProvider.GEMINI]) {
+        mutableStateOf(settings.modelFor(AiProvider.GEMINI))
+    }
+    var groqModelDraft by remember(settings.modelIds[AiProvider.GROQ]) {
+        mutableStateOf(settings.modelFor(AiProvider.GROQ))
+    }
+    var showGeminiKey by remember { mutableStateOf(false) }
+    var showGroqKey by remember { mutableStateOf(false) }
+    var geminiSavedFeedback by remember { mutableStateOf<String?>(null) }
+    var groqSavedFeedback by remember { mutableStateOf<String?>(null) }
     var spareGeminiDraft by remember(settings.spareGeminiKeys) { mutableStateOf(settings.spareGeminiKeys) }
     var spareGroqDraft by remember(settings.spareGroqKeys) { mutableStateOf(settings.spareGroqKeys) }
-    var ollamaDraft by remember(settings.ollamaBaseUrl) { mutableStateOf(settings.ollamaBaseUrl) }
     var pexelsDraft by remember(settings.pexelsKey) { mutableStateOf(settings.pexelsKey) }
     var pixabayDraft by remember(settings.pixabayKey) { mutableStateOf(settings.pixabayKey) }
     var dailyCapDraft by remember(settings.dailyApiCap) {
@@ -133,11 +139,6 @@ fun SettingsScreen(
     var chunkMinutesSlider by remember(settings.chunkMinutes) { mutableFloatStateOf(settings.chunkMinutes.toFloat()) }
     var overlapSlider by remember(settings.chunkOverlapSeconds) { mutableFloatStateOf(settings.chunkOverlapSeconds.toFloat()) }
     var clearSpaceMessage by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(editingProvider) {
-        keyDraft = settings.apiKeys[editingProvider].orEmpty()
-        modelDraft = settings.modelFor(editingProvider)
-    }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -231,7 +232,7 @@ fun SettingsScreen(
             }
         }
 
-        // AI Provider & Encrypted Keys
+        // AI Keys (Gemini & Groq only) + Quick Model Selectors
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -239,228 +240,214 @@ fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(Icons.Filled.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("AI providers & encrypted keys", style = MaterialTheme.typography.titleMedium)
+                    Text("API keys & models", style = MaterialTheme.typography.titleMedium)
                 }
 
                 Text(
-                    text = "Primary provider (fallback order: Gemini → Groq → OpenRouter → Ollama → OpenAI → Claude).",
+                    text = "Only Gemini and Groq are enabled. Save your keys below, then pick which model to use for transcription and ranking.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AiProvider.entries.forEach { provider ->
-                        val configured = settings.hasKeyFor(provider)
+                // Gemini key + Save + Model selector
+                ProviderKeyAndModelBlock(
+                    provider = AiProvider.GEMINI,
+                    keyValue = geminiKeyDraft,
+                    onKeyValueChange = {
+                        geminiKeyDraft = it
+                        geminiSavedFeedback = null
+                    },
+                    showKey = showGeminiKey,
+                    onToggleShowKey = { showGeminiKey = !showGeminiKey },
+                    isSaved = settings.hasKeyFor(AiProvider.GEMINI) &&
+                        geminiKeyDraft.trim() == settings.apiKeys[AiProvider.GEMINI].orEmpty().trim(),
+                    hasUnsavedChanges = geminiKeyDraft.trim() != settings.apiKeys[AiProvider.GEMINI].orEmpty().trim(),
+                    savedFeedback = geminiSavedFeedback,
+                    selectedModel = geminiModelDraft,
+                    onModelChange = { geminiModelDraft = it },
+                    onPickModel = { id ->
+                        geminiModelDraft = id
+                        onSaveModelId(AiProvider.GEMINI, id)
+                    },
+                    testResult = keyTestResults[AiProvider.GEMINI],
+                    onSaveKey = {
+                        val trimmed = geminiKeyDraft.trim()
+                        onSaveApiKey(AiProvider.GEMINI, trimmed)
+                        onSaveModelId(AiProvider.GEMINI, geminiModelDraft)
+                        geminiSavedFeedback = if (trimmed.isNotEmpty()) {
+                            "Gemini key saved securely."
+                        } else {
+                            "Gemini key cleared."
+                        }
+                    },
+                    onTestKey = { onTestKey(AiProvider.GEMINI, geminiKeyDraft) },
+                    onOpenKeyPage = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AiProvider.GEMINI.keyUrl)))
+                        }
+                    }
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Groq key + Save + Model selector
+                ProviderKeyAndModelBlock(
+                    provider = AiProvider.GROQ,
+                    keyValue = groqKeyDraft,
+                    onKeyValueChange = {
+                        groqKeyDraft = it
+                        groqSavedFeedback = null
+                    },
+                    showKey = showGroqKey,
+                    onToggleShowKey = { showGroqKey = !showGroqKey },
+                    isSaved = settings.hasKeyFor(AiProvider.GROQ) &&
+                        groqKeyDraft.trim() == settings.apiKeys[AiProvider.GROQ].orEmpty().trim(),
+                    hasUnsavedChanges = groqKeyDraft.trim() != settings.apiKeys[AiProvider.GROQ].orEmpty().trim(),
+                    savedFeedback = groqSavedFeedback,
+                    selectedModel = groqModelDraft,
+                    onModelChange = { groqModelDraft = it },
+                    onPickModel = { id ->
+                        groqModelDraft = id
+                        onSaveModelId(AiProvider.GROQ, id)
+                    },
+                    testResult = keyTestResults[AiProvider.GROQ],
+                    onSaveKey = {
+                        val trimmed = groqKeyDraft.trim()
+                        onSaveApiKey(AiProvider.GROQ, trimmed)
+                        onSaveModelId(AiProvider.GROQ, groqModelDraft)
+                        groqSavedFeedback = if (trimmed.isNotEmpty()) {
+                            "Groq key saved securely."
+                        } else {
+                            "Groq key cleared."
+                        }
+                    },
+                    onTestKey = { onTestKey(AiProvider.GROQ, groqKeyDraft) },
+                    onOpenKeyPage = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AiProvider.GROQ.keyUrl)))
+                        }
+                    }
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Section 1: Transcription models
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "1. Transcription models",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         FilterChip(
-                            selected = editingProvider == provider,
-                            onClick = {
-                                editingProvider = provider
-                                onSetPrimaryProvider(provider)
-                            },
-                            label = {
-                                Text(if (configured) "${provider.displayName.substringBefore(" ")} ✓" else provider.displayName.substringBefore(" "))
-                            },
-                            modifier = Modifier.testTag("settings_provider_chip_${provider.id}")
+                            selected = settings.transcriptionEngine == TranscriptionEngine.GEMINI_AUDIO,
+                            onClick = { onSetTranscriptionEngine(TranscriptionEngine.GEMINI_AUDIO) },
+                            label = { Text("1. Gemini audio") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_transcription_gemini_audio")
+                        )
+                        FilterChip(
+                            selected = settings.transcriptionEngine == TranscriptionEngine.GROQ_WHISPER,
+                            onClick = { onSetTranscriptionEngine(TranscriptionEngine.GROQ_WHISPER) },
+                            label = { Text("2. Groq audio") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_transcription_groq_audio")
                         )
                     }
+                    Text(
+                        text = settings.transcriptionEngine.note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                // Section 2: Ranking models
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "${editingProvider.displayName} (${editingProvider.tierLabel})",
-                        style = MaterialTheme.typography.titleSmall
+                        text = "2. Ranking models",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    TextButton(onClick = {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(editingProvider.keyUrl))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = settings.primaryProvider == AiProvider.GEMINI,
+                            onClick = { onSetPrimaryProvider(AiProvider.GEMINI) },
+                            label = { Text("1. Gemini") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_ranking_gemini")
                         )
-                    }) {
-                        Text(stringResource(R.string.get_a_key))
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                        FilterChip(
+                            selected = settings.primaryProvider == AiProvider.GROQ,
+                            onClick = { onSetPrimaryProvider(AiProvider.GROQ) },
+                            label = { Text("2. Groq") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_ranking_groq")
+                        )
                     }
+                    Text(
+                        text = "If the selected ranking model hits a limit or error, ClipMint automatically tries your other saved key.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
-                if (editingProvider == AiProvider.OLLAMA) {
-                    OutlinedTextField(
-                        value = ollamaDraft,
-                        onValueChange = { ollamaDraft = it },
-                        label = { Text("Ollama server address (LAN)") },
-                        placeholder = { Text("http://192.168.1.100:11434") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = keyDraft,
-                        onValueChange = { keyDraft = it },
-                        label = { Text("API key (encrypted with Keystore)") },
-                        trailingIcon = {
-                            IconButton(onClick = { showKey = !showKey }) {
-                                Icon(
-                                    imageVector = if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = "Toggle key visibility"
-                                )
-                            }
-                        },
-                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_api_key_input")
-                    )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                OutlinedTextField(
+                    value = spareGeminiDraft,
+                    onValueChange = { spareGeminiDraft = it },
+                    label = { Text("Spare Gemini keys (optional, one per line)") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_spare_gemini_keys_input")
+                )
+                TextButton(
+                    onClick = { onSaveSpareGeminiKeys(spareGeminiDraft) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_save_spare_gemini_keys_button")
+                ) {
+                    Text("Save spare Gemini keys")
                 }
 
                 OutlinedTextField(
-                    value = modelDraft,
-                    onValueChange = { modelDraft = it },
-                    label = { Text("Model ID") },
-                    singleLine = true,
+                    value = spareGroqDraft,
+                    onValueChange = { spareGroqDraft = it },
+                    label = { Text("Spare Groq keys (optional, one per line)") },
+                    minLines = 2,
+                    maxLines = 4,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("settings_model_id_input")
+                        .testTag("settings_spare_groq_keys_input")
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                TextButton(
+                    onClick = { onSaveSpareGroqKeys(spareGroqDraft) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_save_spare_groq_keys_button")
                 ) {
-                    Button(
-                        onClick = {
-                            if (editingProvider == AiProvider.OLLAMA) {
-                                onSaveOllamaUrl(ollamaDraft)
-                            } else {
-                                onSaveApiKey(editingProvider, keyDraft)
-                            }
-                            onSaveModelId(editingProvider, modelDraft)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("settings_save_provider_button")
-                    ) {
-                        Text("Save")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            if (editingProvider == AiProvider.OLLAMA) {
-                                onSaveOllamaUrl(ollamaDraft)
-                            }
-                            onTestKey(editingProvider, keyDraft)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("settings_test_key_button")
-                    ) {
-                        Text("Test key")
-                    }
-                }
-
-                // Key test result & fetched models quick chips
-                when (val result = keyTestResults[editingProvider]) {
-                    is KeyTestResult.Testing -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Text("Testing connection...", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    is KeyTestResult.Valid -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = StatusOk, modifier = Modifier.size(18.dp))
-                            Text(result.message, style = MaterialTheme.typography.bodySmall, color = StatusOk)
-                        }
-                        if (result.models.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                result.models.take(8).forEach { id ->
-                                    FilterChip(
-                                        selected = modelDraft == id,
-                                        onClick = {
-                                            modelDraft = id
-                                            onSaveModelId(editingProvider, id)
-                                        },
-                                        label = { Text(id, style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    is KeyTestResult.Invalid -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Filled.Error, contentDescription = null, tint = StatusErr, modifier = Modifier.size(18.dp))
-                            Text(result.message, style = MaterialTheme.typography.bodySmall, color = StatusErr)
-                        }
-                    }
-                    null -> Unit
-                }
-
-                if (editingProvider == AiProvider.GEMINI) {
-                    OutlinedTextField(
-                        value = spareGeminiDraft,
-                        onValueChange = { spareGeminiDraft = it },
-                        label = { Text("Spare Gemini keys (one per line)") },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_spare_gemini_keys_input")
-                    )
-                    TextButton(
-                        onClick = { onSaveSpareGeminiKeys(spareGeminiDraft) },
-                        modifier = Modifier.testTag("settings_save_spare_gemini_keys_button")
-                    ) {
-                        Text("Save spare Gemini keys")
-                    }
-                }
-
-                if (editingProvider == AiProvider.GROQ) {
-                    OutlinedTextField(
-                        value = spareGroqDraft,
-                        onValueChange = { spareGroqDraft = it },
-                        label = { Text("Spare Groq Whisper keys (one per line)") },
-                        supportingText = {
-                            Text("Auto-rotates on rate limit, then falls back to your Gemini keys (primary + spare).")
-                        },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_spare_groq_keys_input")
-                    )
-                    TextButton(
-                        onClick = { onSaveSpareGroqKeys(spareGroqDraft) },
-                        modifier = Modifier.testTag("settings_save_spare_groq_keys_button")
-                    ) {
-                        Text("Save spare Groq keys")
-                    }
+                    Text("Save spare Groq keys")
                 }
 
                 OutlinedTextField(
@@ -526,24 +513,6 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("Processing & encoding", style = MaterialTheme.typography.titleMedium)
-
-                Text("Transcription engine", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TranscriptionEngine.entries.forEach { engine ->
-                        FilterChip(
-                            selected = settings.transcriptionEngine == engine,
-                            onClick = { onSetTranscriptionEngine(engine) },
-                            label = { Text(engine.label) }
-                        )
-                    }
-                }
-                Text(
-                    text = settings.transcriptionEngine.note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Text(
                     text = "Ranking chunk length: ${chunkMinutesSlider.roundToInt()} min",
@@ -798,3 +767,197 @@ fun SettingsScreen(
     }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProviderKeyAndModelBlock(
+    provider: AiProvider,
+    keyValue: String,
+    onKeyValueChange: (String) -> Unit,
+    showKey: Boolean,
+    onToggleShowKey: () -> Unit,
+    isSaved: Boolean,
+    hasUnsavedChanges: Boolean,
+    savedFeedback: String?,
+    selectedModel: String,
+    onModelChange: (String) -> Unit,
+    onPickModel: (String) -> Unit,
+    testResult: KeyTestResult?,
+    onSaveKey: () -> Unit,
+    onTestKey: () -> Unit,
+    onOpenKeyPage: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "${provider.displayName} (${provider.tierLabel})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onOpenKeyPage,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text(stringResource(R.string.get_a_key))
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "Get ${provider.displayName} key",
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = keyValue,
+            onValueChange = onKeyValueChange,
+            label = {
+                Text(
+                    if (provider == AiProvider.GEMINI) "Gemini API key"
+                    else "Groq API key (gsk_...)"
+                )
+            },
+            trailingIcon = {
+                IconButton(onClick = onToggleShowKey) {
+                    Icon(
+                        imageVector = if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = "Toggle ${provider.displayName} key visibility"
+                    )
+                }
+            },
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_${provider.id}_key_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onSaveKey,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_save_${provider.id}_key_button")
+            ) {
+                Text(
+                    if (isSaved && !hasUnsavedChanges) "Saved ✓"
+                    else "Save ${provider.id.replaceFirstChar { it.uppercase() }} key"
+                )
+            }
+            OutlinedButton(
+                onClick = onTestKey,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_test_${provider.id}_key_button")
+            ) {
+                Text("Test")
+            }
+        }
+
+        when {
+            savedFeedback != null -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = StatusOk, modifier = Modifier.size(16.dp))
+                    Text(savedFeedback, style = MaterialTheme.typography.bodySmall, color = StatusOk)
+                }
+            }
+            hasUnsavedChanges -> {
+                Text(
+                    text = "Unsaved changes — tap Save above to keep this key.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            isSaved -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = StatusOk, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "${provider.displayName} key saved (encrypted on device).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusOk
+                    )
+                }
+            }
+        }
+
+        when (testResult) {
+            is KeyTestResult.Testing -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text("Testing ${provider.displayName}...", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            is KeyTestResult.Valid -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = StatusOk, modifier = Modifier.size(16.dp))
+                    Text(testResult.message, style = MaterialTheme.typography.bodySmall, color = StatusOk)
+                }
+            }
+            is KeyTestResult.Invalid -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Filled.Error, contentDescription = null, tint = StatusErr, modifier = Modifier.size(16.dp))
+                    Text(testResult.message, style = MaterialTheme.typography.bodySmall, color = StatusErr)
+                }
+            }
+            null -> Unit
+        }
+
+        val liveModels = (testResult as? KeyTestResult.Valid)?.models.orEmpty()
+        val modelChoices = (provider.suggestedModels + liveModels).distinct().take(10)
+
+        Text(
+            text = "${provider.displayName} model",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            modelChoices.forEach { id ->
+                FilterChip(
+                    selected = selectedModel == id,
+                    onClick = { onPickModel(id) },
+                    label = { Text(id, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_${provider.id}_model_chip_$id")
+                )
+            }
+        }
+        OutlinedTextField(
+            value = selectedModel,
+            onValueChange = onModelChange,
+            label = { Text("Custom model ID (optional)") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_${provider.id}_model_input")
+        )
+    }
+}
+

@@ -155,7 +155,7 @@ object GeminiAudioTranscriber {
                             if (!discoveredLive && (resp.code == 400 || resp.code == 404)) {
                                 discoveredLive = true
                                 val live = LlmClient.discoverLiveModels(AiProvider.GEMINI, cleanKey)
-                                live.take(4).forEach { if (it !in tried) queue.addLast(it) }
+                                live.take(4).asReversed().forEach { if (it !in tried) queue.addFirst(it) }
                             }
                             attempt = 2
                             return@use

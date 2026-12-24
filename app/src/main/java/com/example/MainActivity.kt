@@ -170,8 +170,8 @@ class MainActivity : ComponentActivity() {
             ClipMintTheme(themeMode = settings.themeMode) {
                 if (!settings.firstRunComplete) {
                     FirstRunScreen(
-                        onComplete = { provider, primaryKey, groqKey, ollamaUrl ->
-                            viewModel.completeFirstRun(provider, primaryKey, groqKey, ollamaUrl)
+                        onComplete = { provider, primaryKey, groqKey ->
+                            viewModel.completeFirstRun(provider, primaryKey, groqKey)
                         },
                         onSkip = { viewModel.skipFirstRun() }
                     )
@@ -503,7 +503,6 @@ class MainActivity : ComponentActivity() {
                                         onSavePexelsKey = viewModel::savePexelsKey,
                                         onSavePixabayKey = viewModel::savePixabayKey,
                                         onSaveModelId = viewModel::saveModelId,
-                                        onSaveOllamaUrl = viewModel::saveOllamaBaseUrl,
                                         onSetTranscriptionEngine = viewModel::setTranscriptionEngine,
                                         onSetChunkConfig = viewModel::setChunkConfig,
                                         onSetVideoEncoder = viewModel::setVideoEncoder,

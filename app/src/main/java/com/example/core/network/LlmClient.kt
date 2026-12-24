@@ -22,21 +22,19 @@ data class LlmResponse(
 )
 
 /**
- * Resilient multi-provider LLM client with:
- * - Automatic model fallback + live model discovery (GET /models) when models return 400/404/503
+ * Resilient Gemini + Groq LLM client with:
+ * - Updated Gemini 3.5 / 3.8 defaults & auto-upgrade from deprecated 2.5 / 2.0 models
+ * - Fast live model discovery (GET /models) prioritizing active 3.x models when a model returns 400/404
  * - Smart key rotation with in-memory cooldowns (respecting Retry-After) & instant reset on Settings save
- * - Strict ASCII key/model sanitization (removes invisible WhatsApp/Notes unicode chars & `models/` prefix)
- * - Gemini `role: "user"`, `x-goog-api-key` header (with single `?key=` fallback), thinking-part filtering,
- *   and systemInstruction / generationConfig fallback on HTTP 400
- * - Groq temperature clamping (0.01..1.5), unsupported-param retry, and prompt trimming on HTTP 400/413
+ * - Strict ASCII key/model sanitization (removes invisible unicode chars & `models/` prefix)
  * Never logs or exposes API keys.
  */
 object LlmClient {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
+        .connectTimeout(18, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
     // Keyed by "provider:keyHash:model" -> epoch millis when cooldown expires
@@ -46,19 +44,8 @@ object LlmClient {
     // Keyed by "provider:keyHash" -> discovered live models + timestamp
     private val liveModelCache = ConcurrentHashMap<String, Pair<Long, List<String>>>()
 
-    private val GEMINI_FALLBACK_MODELS = listOf(
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash",
-        "gemini-flash-latest"
-    )
-
-    private val GROQ_FALLBACK_MODELS = listOf(
-        "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
-        "openai/gpt-oss-120b",
-        "openai/gpt-oss-20b"
-    )
+    private val GEMINI_FALLBACK_MODELS = AiProvider.GEMINI.suggestedModels
+    private val GROQ_FALLBACK_MODELS = AiProvider.GROQ.suggestedModels
 
     private val EXCLUDED_GEMINI_MODEL_TOKENS = listOf(
         "embedding", "imagen", "tts", "native-audio", "live", "aqa", "veo",
@@ -97,11 +84,10 @@ object LlmClient {
         val providerKeys = buildFallbackTargets(settings)
         if (providerKeys.isEmpty()) {
             return@withContext Result.failure(
-                IllegalStateException("No valid AI API key configured. Check your keys in Settings (make sure Gemini keys aren't in the Groq box or vice versa).")
+                IllegalStateException("No valid Gemini or Groq API key configured. Add and save a key in Settings.")
             )
         }
 
-        val now = System.currentTimeMillis()
         val errorSummaries = linkedSetOf<String>()
         val overloadedModels = mutableSetOf<String>()
         val discoveredForProvider = mutableSetOf<AiProvider>()
@@ -112,12 +98,20 @@ object LlmClient {
         val queue = ArrayDeque<Attempt>()
         val queuedKeys = mutableSetOf<String>()
 
-        fun enqueue(provider: AiProvider, models: List<String>, pairs: List<Pair<AiProvider, String>>) {
-            for (model in models) {
-                pairs.forEachIndexed { idx, (_, key) ->
+        fun enqueue(
+            provider: AiProvider,
+            models: List<String>,
+            pairs: List<Pair<AiProvider, String>>,
+            prepend: Boolean = false
+        ) {
+            val orderedModels = if (prepend) models.asReversed() else models
+            for (model in orderedModels) {
+                val orderedPairs = if (prepend) pairs.asReversed() else pairs
+                orderedPairs.forEachIndexed { idx, (_, key) ->
                     val attKey = "${provider.id}:${key.hashCode()}:$model"
                     if (queuedKeys.add(attKey)) {
-                        queue.addLast(Attempt(provider, key, idx + 1, model))
+                        val attempt = Attempt(provider, key, idx + 1, model)
+                        if (prepend) queue.addFirst(attempt) else queue.addLast(attempt)
                     }
                 }
             }
@@ -130,7 +124,7 @@ object LlmClient {
         var attemptCount = 0
         var waitedForCooldown = false
 
-        while (queue.isNotEmpty() && attemptCount < 18) {
+        while (queue.isNotEmpty() && attemptCount < 16) {
             val att = queue.removeFirst()
             val keyTag = keySlotId(att.provider, att.apiKey)
             val coolKey = "$keyTag:${att.model}"
@@ -140,7 +134,6 @@ object LlmClient {
             if (modelTag in overloadedModels) continue
             if (ts < (badKeysUntil[keyTag] ?: 0L)) continue
             if (ts < (cooldownUntil[coolKey] ?: 0L)) {
-                // If nothing else is left, wait briefly once and try it
                 if (queue.isEmpty() && !waitedForCooldown) {
                     val waitMs = ((cooldownUntil[coolKey] ?: ts) - ts).coerceIn(0L, 4_000L)
                     if (waitMs > 300L) {
@@ -171,7 +164,6 @@ object LlmClient {
                     provider = att.provider,
                     apiKey = att.apiKey,
                     model = att.model,
-                    ollamaUrl = settings.ollamaBaseUrl,
                     systemPrompt = systemPrompt,
                     userPrompt = effectiveUserPrompt,
                     temperature = temperature,
@@ -195,7 +187,6 @@ object LlmClient {
 
                 // Invalid API key -> stop retrying this key immediately
                 if (err.isInvalidKey || err.code == 401 || err.code == 403) {
-                    // One-time fallback to `?key=` query param only if header seemed dropped/rejected on 400
                     if (att.provider == AiProvider.GEMINI && err.code == 400 && !useQueryKeyAuth &&
                         (lower.contains("missing") || lower.contains("unregistered"))
                     ) {
@@ -225,27 +216,24 @@ object LlmClient {
                         maxLocalRetries++
                         continue
                     }
-                    // Otherwise mark model bad for this session & discover live models once
                     cooldownUntil[coolKey] = System.currentTimeMillis() + 5 * 60_000L
-                    if (att.provider in listOf(AiProvider.GEMINI, AiProvider.GROQ) && discoveredForProvider.add(att.provider)) {
+                    if (discoveredForProvider.add(att.provider)) {
                         val live = discoverLiveModels(att.provider, att.apiKey)
                         val pairs = groupedByProvider[att.provider].orEmpty()
                         if (live.isNotEmpty() && pairs.isNotEmpty()) {
                             onStatus?.invoke("Found ${live.size} active ${att.provider.displayName} model(s) — retrying...")
-                            enqueue(att.provider, live.take(4), pairs)
+                            enqueue(att.provider, live.take(4), pairs, prepend = true)
                         }
                     }
                     break
                 }
 
-                // Prompt / token length too large (413)
                 if (err.isTooLarge && effectiveUserPrompt.length > 6_000) {
                     effectiveUserPrompt = effectiveUserPrompt.take(6_000) + "\n[truncated to fit model limit]"
                     maxLocalRetries++
                     continue
                 }
 
-                // Transient 503/5xx overload -> cool down and jump straight to next fallback model
                 if (err.isRetryableOverload) {
                     cooldownUntil[coolKey] = System.currentTimeMillis() + 25_000L
                     overloadedModels.add(modelTag)
@@ -257,7 +245,6 @@ object LlmClient {
                     break
                 }
 
-                // Rate limit 429 -> put this key+model on cooldown and rotate immediately
                 if (err.isRateLimited) {
                     val waitSec = (err.retryAfterSec ?: 35L).coerceIn(10L, 90L)
                     cooldownUntil[coolKey] = System.currentTimeMillis() + waitSec * 1_000L
@@ -268,15 +255,15 @@ object LlmClient {
                     break
                 }
 
-                // Model deprecated / not found (404) -> discover live models once & continue
+                // Model deprecated / not found (404) -> discover live models & try them immediately next
                 if (err.isModelUnavailable || err.code == 404) {
                     cooldownUntil[coolKey] = System.currentTimeMillis() + 10 * 60_000L
-                    if (att.provider in listOf(AiProvider.GEMINI, AiProvider.GROQ) && discoveredForProvider.add(att.provider)) {
+                    if (discoveredForProvider.add(att.provider)) {
                         val live = discoverLiveModels(att.provider, att.apiKey)
                         val pairs = groupedByProvider[att.provider].orEmpty()
                         if (live.isNotEmpty() && pairs.isNotEmpty()) {
-                            onStatus?.invoke("Model not found — trying live ${att.provider.displayName} model ${live.first()}...")
-                            enqueue(att.provider, live.take(4), pairs)
+                            onStatus?.invoke("Model not found — trying active ${att.provider.displayName} model ${live.first()}...")
+                            enqueue(att.provider, live.take(4), pairs, prepend = true)
                         }
                     }
                     break
@@ -287,19 +274,20 @@ object LlmClient {
         }
 
         val hint = buildString {
-            append(errorSummaries.joinToString(" | ").ifBlank { "All AI providers failed." })
+            append(errorSummaries.joinToString(" | ").ifBlank { "Gemini and Groq requests failed." })
             val joined = errorSummaries.joinToString(" ")
             when {
-                joined.contains("400") -> append(" — Check API key validity & Model ID in Settings (tap 'Test key' to pick an active model).")
-                joined.contains("503") -> append(" — Server temporarily overloaded; try again in a minute or add a Groq key.")
-                joined.contains("429") -> append(" — Rate limit/quota hit; wait ~1 min or add a spare key.")
+                joined.contains("404") -> append(" — Pick an active model in Settings (tap 'Test' to load live models).")
+                joined.contains("400") -> append(" — Check API key validity & Model ID in Settings.")
+                joined.contains("503") -> append(" — Server temporarily overloaded; try again in a minute or switch between Gemini and Groq.")
+                joined.contains("429") -> append(" — Rate limit/quota hit; wait ~1 min, add a spare key, or switch to the other provider.")
             }
         }
         Result.failure(IllegalStateException(hint))
     }
 
     fun candidateModels(provider: AiProvider, preferredModel: String): List<String> {
-        val clean = sanitizeModelId(preferredModel).ifBlank { provider.defaultModel }
+        val clean = AiProvider.normalizeModelId(provider, preferredModel)
         return when (provider) {
             AiProvider.GEMINI -> {
                 val safePreferred = if (isGeminiTextModel(clean)) listOf(clean) else emptyList()
@@ -309,7 +297,6 @@ object LlmClient {
                 val safePreferred = if (isGroqChatModel(clean)) listOf(clean) else emptyList()
                 (safePreferred + GROQ_FALLBACK_MODELS).distinct()
             }
-            else -> listOf(clean)
         }
     }
 
@@ -322,6 +309,27 @@ object LlmClient {
         val lower = modelId.lowercase()
         return lower.isNotBlank() && EXCLUDED_GROQ_MODEL_TOKENS.none { lower.contains(it) }
     }
+
+    internal fun sortGeminiModels(models: List<String>): List<String> {
+        val filtered = models.filterNot { it.lowercase() in AiProvider.DEPRECATED_GEMINI_MODELS }
+        val pool = if (filtered.isNotEmpty()) filtered else models
+        return pool.distinct().sortedWith(
+            compareByDescending<String> { it.contains("3.5-flash-lite") }
+                .thenByDescending { it.contains("3.8-flash") }
+                .thenByDescending { it.contains("gemini-3.") && it.contains("flash") }
+                .thenByDescending { it.contains("flash-lite") }
+                .thenByDescending { it.contains("flash") && !it.contains("latest") }
+                .thenByDescending { it.contains("flash") }
+                .thenBy { it }
+        )
+    }
+
+    internal fun sortGroqModels(models: List<String>): List<String> =
+        models.distinct().sortedWith(
+            compareByDescending<String> { it.contains("llama-3.3") || it.contains("gpt-oss") }
+                .thenByDescending { it.contains("llama-3.1") || it.contains("qwen") }
+                .thenBy { it }
+        )
 
     fun discoverLiveModels(provider: AiProvider, apiKey: String): List<String> {
         val cleanKey = sanitizeToken(apiKey)
@@ -343,7 +351,6 @@ object LlmClient {
                     .header("Authorization", "Bearer $cleanKey")
                     .get()
                     .build()
-                else -> return emptyList()
             }
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
@@ -352,7 +359,7 @@ object LlmClient {
                 val found = when (provider) {
                     AiProvider.GEMINI -> {
                         val arr = root.optJSONArray("models") ?: return emptyList()
-                        buildList {
+                        val raw = buildList {
                             for (i in 0 until arr.length()) {
                                 val obj = arr.optJSONObject(i) ?: continue
                                 val name = obj.optString("name", "").removePrefix("models/")
@@ -363,27 +370,19 @@ object LlmClient {
                                 } else true
                                 if (supportsGen) add(name)
                             }
-                        }.sortedWith(
-                            compareByDescending<String> { it.contains("flash") && !it.contains("lite") }
-                                .thenByDescending { it.contains("flash") }
-                                .thenByDescending { it.contains("2.5") || it.contains("2.0") || it.contains("latest") }
-                                .thenBy { it }
-                        )
+                        }
+                        sortGeminiModels(raw)
                     }
                     AiProvider.GROQ -> {
                         val arr = root.optJSONArray("data") ?: return emptyList()
-                        buildList {
+                        val raw = buildList {
                             for (i in 0 until arr.length()) {
                                 val id = arr.optJSONObject(i)?.optString("id").orEmpty()
                                 if (isGroqChatModel(id)) add(id)
                             }
-                        }.sortedWith(
-                            compareByDescending<String> { it.contains("llama-3.3") || it.contains("gpt-oss") }
-                                .thenByDescending { it.contains("llama-3.1") || it.contains("qwen") }
-                                .thenBy { it }
-                        )
+                        }
+                        sortGroqModels(raw)
                     }
-                    else -> emptyList()
                 }
                 if (found.isNotEmpty()) {
                     liveModelCache[cacheKey] = now to found
@@ -460,37 +459,12 @@ object LlmClient {
         "${provider.id}:${key.hashCode()}"
 
     private fun buildFallbackTargets(settings: AppSettings): List<Pair<AiProvider, String>> {
-        if (settings.primaryProvider == AiProvider.OLLAMA) {
-            return listOf(AiProvider.OLLAMA to "")
-        }
-        val order = listOf(
-            settings.primaryProvider,
-            AiProvider.GEMINI,
-            AiProvider.GROQ,
-            AiProvider.OPENROUTER,
-            AiProvider.OLLAMA,
-            AiProvider.OPENAI,
-            AiProvider.ANTHROPIC
-        ).distinct()
-
+        val order = listOf(settings.primaryProvider, AiProvider.GEMINI, AiProvider.GROQ).distinct()
         val targets = mutableListOf<Pair<AiProvider, String>>()
         for (provider in order) {
             when (provider) {
-                AiProvider.GEMINI -> {
-                    settings.allGeminiKeys().forEach { key -> targets.add(provider to key) }
-                }
-                AiProvider.GROQ -> {
-                    settings.allGroqKeys().forEach { key -> targets.add(provider to key) }
-                }
-                AiProvider.OLLAMA -> {
-                    if (settings.ollamaBaseUrl.isNotBlank() && settings.primaryProvider == AiProvider.OLLAMA) {
-                        targets.add(provider to "")
-                    }
-                }
-                else -> {
-                    val key = sanitizeToken(settings.apiKeys[provider].orEmpty())
-                    if (key.isNotEmpty()) targets.add(provider to key)
-                }
+                AiProvider.GEMINI -> settings.allGeminiKeys().forEach { key -> targets.add(provider to key) }
+                AiProvider.GROQ -> settings.allGroqKeys().forEach { key -> targets.add(provider to key) }
             }
         }
         return targets
@@ -500,7 +474,6 @@ object LlmClient {
         provider: AiProvider,
         apiKey: String,
         model: String,
-        ollamaUrl: String,
         systemPrompt: String,
         userPrompt: String,
         temperature: Double,
@@ -548,40 +521,7 @@ object LlmClient {
                 }
                 builder.post(payload.toString().toRequestBody(jsonMedia)).build()
             }
-            AiProvider.ANTHROPIC -> {
-                val payload = JSONObject()
-                    .put("model", cleanModel)
-                    .put("max_tokens", 4096)
-                    .put("system", systemPrompt)
-                    .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userPrompt)))
-                if (!omitGenConfig) {
-                    payload.put("temperature", temperature.coerceIn(0.0, 1.0))
-                }
-                Request.Builder()
-                    .url("https://api.anthropic.com/v1/messages")
-                    .header("x-api-key", cleanKey)
-                    .header("anthropic-version", "2023-06-01")
-                    .post(payload.toString().toRequestBody(jsonMedia))
-                    .build()
-            }
-            AiProvider.OLLAMA -> {
-                val clean = ollamaUrl.trim().trimEnd('/')
-                val payload = JSONObject()
-                    .put("model", cleanModel)
-                    .put("stream", false)
-                    .put("system", systemPrompt)
-                    .put("prompt", userPrompt)
-                Request.Builder()
-                    .url("$clean/api/generate")
-                    .post(payload.toString().toRequestBody(jsonMedia))
-                    .build()
-            }
-            else -> {
-                val endpoint = when (provider) {
-                    AiProvider.GROQ -> "https://api.groq.com/openai/v1/chat/completions"
-                    AiProvider.OPENROUTER -> "https://openrouter.ai/api/v1/chat/completions"
-                    else -> "https://api.openai.com/v1/chat/completions"
-                }
+            AiProvider.GROQ -> {
                 val messages = JSONArray()
                 if (mergeSystemIntoUser) {
                     val combined = if (systemPrompt.isNotBlank()) "$systemPrompt\n\n$userPrompt" else userPrompt
@@ -599,7 +539,7 @@ object LlmClient {
                     payload.put("temperature", temperature.coerceIn(0.01, 1.5))
                 }
                 Request.Builder()
-                    .url(endpoint)
+                    .url("https://api.groq.com/openai/v1/chat/completions")
                     .header("Authorization", "Bearer $cleanKey")
                     .post(payload.toString().toRequestBody(jsonMedia))
                     .build()
@@ -622,6 +562,7 @@ object LlmClient {
                     lower.contains("model not found") ||
                     lower.contains("not supported for generatecontent") ||
                     lower.contains("decommissioned") ||
+                    lower.contains("no longer available") ||
                     lower.contains("does not exist")
                 val isTooLarge = resp.code == 413 ||
                     lower.contains("context length") ||
@@ -640,11 +581,7 @@ object LlmClient {
             }
             val text = when (provider) {
                 AiProvider.GEMINI -> extractGeminiText(raw)
-                AiProvider.ANTHROPIC -> JSONObject(raw)
-                    .optJSONArray("content")?.optJSONObject(0)
-                    ?.optString("text").orEmpty()
-                AiProvider.OLLAMA -> JSONObject(raw).optString("response").orEmpty()
-                else -> JSONObject(raw)
+                AiProvider.GROQ -> JSONObject(raw)
                     .optJSONArray("choices")?.optJSONObject(0)
                     ?.optJSONObject("message")?.optString("content").orEmpty()
             }

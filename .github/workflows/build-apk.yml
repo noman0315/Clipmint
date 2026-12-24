@@ -32,6 +32,7 @@ jobs:
             if [ -s debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
             else
+              echo "::warning::debug.keystore.base64 is missing! Generating a new keystore will break in-place updates for existing installs."
               keytool -genkeypair -v -keystore debug.keystore \
                 -storepass android -alias androiddebugkey -keypass android \
                 -keyalg RSA -keysize 2048 -validity 10000 \
@@ -44,6 +45,14 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleDebug --stacktrace
 
+      - name: Verify APK signature & integrity
+        run: |
+          BUILD_TOOLS="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n1)"
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
+          "${BUILD_TOOLS}/zipalign" -c 4 app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
+
       - name: Prepare release APK metadata
         id: release_meta
         run: |
@@ -54,7 +63,7 @@ jobs:
             IS_TAG="true"
           else
             APP_VERSION="$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -n1 | cut -d'"' -f2)"
-            APP_VERSION="${APP_VERSION:-1.1}"
+            APP_VERSION="${APP_VERSION:-1.1.1}"
             TAG="v${APP_VERSION}"
             TITLE="ClipMint v${APP_VERSION}"
             APK_NAME="ClipMint-v${APP_VERSION}.apk"

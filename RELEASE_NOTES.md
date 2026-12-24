@@ -1,19 +1,26 @@
-## ClipMint v1.1 — Update Notes
+## ClipMint v1.1.1 — Update Notes
 
-### No more unwanted split-screen clips
-- **Wide (16:9) clips**, as well as clips from **upright (portrait)** or **square** videos, now stay as **one single picture** instead of splitting into two halves.
-- Auto **stacked** layout no longer forces a normal centered talking-head face into a top/bottom split.
-- **Want split-screen anyway?** Open the clip in the Player, tap **Frame**, and mark your webcam box manually.
-- **No stretched halves:** the top webcam panel crops to fill cleanly and the bottom panel preserves aspect ratio with padding.
-- **Better caption placement:** auto captions sit on the divider line only when a clip actually uses split-screen; otherwise they sit lower down, off your face.
-- Normal landscape streams with a corner webcam keep the same split layout as before.
-- **Live preview updated:** Create screen live preview stays as a single picture when **16:9** is selected, matching the final render.
-- **Note:** A close-up upright face will still be cropped in `16:9`; use `9:16` to keep more of it visible. Re-render older clips after updating to apply the new framing.
+### Fixed Gemini 404 / Deprecated Model Error
+- Updated default **Google Gemini** model from deprecated `gemini-2.5-flash` / `gemini-2.0-flash` (which now return HTTP 404 for new users) to **`gemini-3.5-flash-lite`** and **`gemini-3.8-flash`**.
+- Automatically upgrades previously saved deprecated Gemini model IDs (`2.5-flash`, `2.5-flash-lite`, `2.0-flash`, `1.5-*`) to **`gemini-3.5-flash-lite`** without manual edits.
+- Improved live model discovery so active Gemini 3.x models are prioritized first and tried immediately if a model returns HTTP 404 or 400.
+- Lowered LLM request timeout from 90s to 45s so hung aliases fail over faster.
 
-### Under the hood
-- **App version:** bumped to **1.1** (`versionCode 2`), now shown in **Settings > About**.
-- **Audio processing:** ClipMint already uses bundled **FFmpeg** to extract and chunk mono 16 kHz FLAC audio for transcription and captions.
-- **License:** ClipMint remains under the **MIT License** (based on ClipMint MIT v1.40.3 / earlier, with `youtubedl-android` GPL-3.0 and bundled FFmpeg).
+### Simplified API Keys & Model Selection (Settings & First-Run Setup)
+- Kept **only Google Gemini and Groq** — removed **OpenRouter, Claude (Anthropic), ChatGPT (OpenAI), and Ollama** from setup and Settings to keep the app clean and focused.
+- Added dedicated **Save** buttons directly underneath both the **Gemini** and **Groq** key inputs, with clear **saved status / unsaved changes** feedback so you always know your key is saved.
+- Added two quick selection sections directly below the keys:
+  1. **Transcription models:** `1. Gemini audio` · `2. Groq audio`
+  2. **Ranking models:** `1. Gemini` · `2. Groq`
+- Added **built-in model picker chips** for both Gemini (`gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-flash-latest`) and Groq (`llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`), plus live models loaded when tapping **Test**.
 
-### How to install / update
-Download **`ClipMint-v1.1.apk`** below and open it on your Android phone to install or update in place.
+### Included from v1.1 (Split-Screen Framing Fix)
+- Wide (`16:9`) clips and clips from upright (portrait) or square videos stay as one picture instead of splitting into two halves (mark your webcam box manually under **Player > Frame** if you still want split-screen).
+- Auto captions sit on the divider line only on split-screen clips; otherwise they sit lower down, off your face.
+- Create screen live preview stays single-frame when `16:9` is selected.
+- ClipMint already uses bundled **FFmpeg** for audio extraction/chunking and remains under the **MIT License** (based on ClipMint v1.40.3 MIT, with `youtubedl-android` GPL-3.0 and bundled FFmpeg).
+
+### APK Build & Install Notes
+- Version bumped to **1.1.1** (`versionCode 3`), displayed in **Settings > About**.
+- GitHub Actions now runs `apksigner verify` and prints the APK SHA-256 and signing certificate fingerprint on every release build.
+- **Installing / updating:** Download **`ClipMint-v1.1.1.apk`** (`~139 MB`). If an older version was signed with a different key and Android shows a package conflict/invalid error, **uninstall the old ClipMint first** and install v1.1.1 fresh.

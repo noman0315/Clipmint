@@ -5,70 +5,69 @@ enum class AiProvider(
     val displayName: String,
     val tierLabel: String,
     val defaultModel: String,
+    val suggestedModels: List<String>,
     val keyUrl: String,
-    val requiresKey: Boolean
+    val requiresKey: Boolean = true
 ) {
     GEMINI(
         id = "gemini",
         displayName = "Google Gemini",
         tierLabel = "Free tier",
-        defaultModel = "gemini-2.5-flash",
-        keyUrl = "https://aistudio.google.com/app/apikey",
-        requiresKey = true
+        defaultModel = "gemini-3.5-flash-lite",
+        suggestedModels = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-flash-latest"
+        ),
+        keyUrl = "https://aistudio.google.com/app/apikey"
     ),
     GROQ(
         id = "groq",
         displayName = "Groq",
         tierLabel = "Free tier",
         defaultModel = "llama-3.3-70b-versatile",
-        keyUrl = "https://console.groq.com/keys",
-        requiresKey = true
-    ),
-    OPENROUTER(
-        id = "openrouter",
-        displayName = "OpenRouter",
-        tierLabel = "Free models",
-        defaultModel = "openrouter/free",
-        keyUrl = "https://openrouter.ai/keys",
-        requiresKey = true
-    ),
-    OPENAI(
-        id = "openai",
-        displayName = "OpenAI",
-        tierLabel = "Paid",
-        defaultModel = "gpt-4o-mini",
-        keyUrl = "https://platform.openai.com/api-keys",
-        requiresKey = true
-    ),
-    ANTHROPIC(
-        id = "anthropic",
-        displayName = "Anthropic Claude",
-        tierLabel = "Paid",
-        defaultModel = "claude-opus-5-5",
-        keyUrl = "https://console.anthropic.com/settings/keys",
-        requiresKey = true
-    ),
-    OLLAMA(
-        id = "ollama",
-        displayName = "Ollama (Local Wi-Fi)",
-        tierLabel = "Free local",
-        defaultModel = "llama3.2",
-        keyUrl = "https://ollama.com/download",
-        requiresKey = false
+        suggestedModels = listOf(
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b"
+        ),
+        keyUrl = "https://console.groq.com/keys"
     );
 
     companion object {
+        val DEPRECATED_GEMINI_MODELS = setOf(
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-1.5-flash",
+            "gemini-1.5-pro"
+        )
+
+        fun normalizeModelId(provider: AiProvider, rawModelId: String?): String {
+            val clean = rawModelId
+                ?.trim()
+                ?.trim('"', '\'')
+                ?.replace(Regex("[^\\x21-\\x7E]"), "")
+                ?.removePrefix("models/")
+                ?.trim('/')
+                .orEmpty()
+            if (clean.isBlank()) return provider.defaultModel
+            if (provider == GEMINI && clean.lowercase() in DEPRECATED_GEMINI_MODELS) {
+                return GEMINI.defaultModel
+            }
+            return clean
+        }
+
         fun fromId(id: String?): AiProvider =
             entries.firstOrNull { it.id == id } ?: GEMINI
 
         fun detectFromKeyPrefix(rawKey: String): AiProvider? {
             val trimmed = rawKey.trim()
             return when {
-                trimmed.startsWith("sk-or-") -> OPENROUTER
-                trimmed.startsWith("sk-ant-") -> ANTHROPIC
                 trimmed.startsWith("gsk_") -> GROQ
                 trimmed.startsWith("AIza") || trimmed.startsWith("AQ.") -> GEMINI
-                trimmed.startsWith("sk-") -> OPENAI
                 else -> null
             }
         }
@@ -98,15 +97,15 @@ enum class VideoEncoderMode(val id: String, val label: String) {
 }
 
 enum class TranscriptionEngine(val id: String, val label: String, val note: String) {
-    GROQ_WHISPER(
-        "groq_whisper",
-        "Groq Whisper (Recommended)",
-        "Uploads audio chunks to Groq for word-level timestamps."
-    ),
     GEMINI_AUDIO(
         "gemini_audio",
-        "Gemini Audio",
-        "Uploads audio to Gemini. Word timing is less accurate."
+        "Gemini audio",
+        "Uploads audio to Gemini for transcription. Works without a Groq key."
+    ),
+    GROQ_WHISPER(
+        "groq_whisper",
+        "Groq audio",
+        "Uploads audio chunks to Groq Whisper for fast word-level timestamps."
     );
 
     companion object {
@@ -190,7 +189,6 @@ data class AppSettings(
     val spareGroqKeys: String = "",
     val pexelsKey: String = "",
     val pixabayKey: String = "",
-    val ollamaBaseUrl: String = "http://192.168.1.100:11434",
     val transcriptionEngine: TranscriptionEngine = TranscriptionEngine.GROQ_WHISPER,
     val chunkMinutes: Int = 20,
     val chunkOverlapSeconds: Int = 60,
@@ -201,10 +199,7 @@ data class AppSettings(
     val lastYtDlpUpdateCheckMillis: Long = 0L,
     val activeProfileId: Long = 1L
 ) {
-    fun hasKeyFor(provider: AiProvider): Boolean {
-        if (!provider.requiresKey) return ollamaBaseUrl.isNotBlank()
-        return !apiKeys[provider].isNullOrBlank()
-    }
+    fun hasKeyFor(provider: AiProvider): Boolean = !apiKeys[provider].isNullOrBlank()
 
     fun effectiveGroqKey(): String = allGroqKeys().firstOrNull().orEmpty()
 
@@ -238,11 +233,7 @@ data class AppSettings(
     }
 
     fun modelFor(provider: AiProvider): String =
-        modelIds[provider]
-            ?.replace(Regex("[^\\x21-\\x7E]"), "")
-            ?.removePrefix("models/")
-            ?.takeIf { it.isNotBlank() }
-            ?: provider.defaultModel
+        AiProvider.normalizeModelId(provider, modelIds[provider])
 }
 
 sealed interface KeyTestResult {

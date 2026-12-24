@@ -1464,11 +1464,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun completeFirstRun(
         provider: AiProvider,
         primaryKey: String,
-        groqKey: String,
-        ollamaUrl: String?
+        groqKey: String
     ) {
         viewModelScope.launch {
-            settingsRepo.completeFirstRun(provider, primaryKey, groqKey, ollamaUrl)
+            settingsRepo.completeFirstRun(provider, primaryKey, groqKey)
         }
     }
 
@@ -1515,10 +1514,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepo.saveModelId(provider, modelId)
             LlmClient.resetCaches()
         }
-    }
-
-    fun saveOllamaBaseUrl(url: String) {
-        viewModelScope.launch { settingsRepo.saveOllamaBaseUrl(url) }
     }
 
     fun setTranscriptionEngine(engine: TranscriptionEngine) {
@@ -1581,8 +1576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val keyToUse = keyOverride ?: currentSettings.apiKeys[provider].orEmpty()
             val result = ApiKeyTester.testKey(
                 provider = provider,
-                apiKey = keyToUse,
-                ollamaBaseUrl = currentSettings.ollamaBaseUrl
+                apiKey = keyToUse
             )
             _keyTestResults.update { it + (provider to result) }
         }

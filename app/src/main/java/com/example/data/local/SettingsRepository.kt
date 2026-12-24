@@ -29,7 +29,6 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val FIRST_RUN_COMPLETE = booleanPreferencesKey("first_run_complete")
         val PRIMARY_PROVIDER = stringPreferencesKey("primary_provider")
-        val OLLAMA_BASE_URL = stringPreferencesKey("ollama_base_url")
         val TRANSCRIPTION_ENGINE = stringPreferencesKey("transcription_engine")
         val CHUNK_MINUTES = intPreferencesKey("chunk_minutes")
         val CHUNK_OVERLAP_SEC = intPreferencesKey("chunk_overlap_sec")
@@ -75,7 +74,7 @@ class SettingsRepository(private val context: Context) {
             }
         }
         val modelIds = AiProvider.entries.associateWith { provider ->
-            prefs[Keys.modelId(provider)]?.takeIf { it.isNotBlank() } ?: provider.defaultModel
+            AiProvider.normalizeModelId(provider, prefs[Keys.modelId(provider)])
         }
         AppSettings(
             firstRunComplete = prefs[Keys.FIRST_RUN_COMPLETE] ?: false,
@@ -86,7 +85,6 @@ class SettingsRepository(private val context: Context) {
             spareGroqKeys = KeystoreCrypto.decrypt(prefs[Keys.ENC_SPARE_GROQ].orEmpty()),
             pexelsKey = KeystoreCrypto.decrypt(prefs[Keys.ENC_PEXELS_KEY].orEmpty()),
             pixabayKey = KeystoreCrypto.decrypt(prefs[Keys.ENC_PIXABAY_KEY].orEmpty()),
-            ollamaBaseUrl = prefs[Keys.OLLAMA_BASE_URL] ?: "http://192.168.1.100:11434",
             transcriptionEngine = TranscriptionEngine.fromId(prefs[Keys.TRANSCRIPTION_ENGINE]),
             chunkMinutes = (prefs[Keys.CHUNK_MINUTES] ?: 20).coerceIn(3, 60),
             chunkOverlapSeconds = (prefs[Keys.CHUNK_OVERLAP_SEC] ?: 60).coerceIn(0, 180),
@@ -121,8 +119,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun completeFirstRun(
         provider: AiProvider,
         primaryKey: String,
-        groqKey: String,
-        ollamaUrl: String? = null
+        groqKey: String
     ) {
         context.clipMintDataStore.edit { prefs ->
             prefs[Keys.PRIMARY_PROVIDER] = provider.id
@@ -134,9 +131,6 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.TRANSCRIPTION_ENGINE] = TranscriptionEngine.GROQ_WHISPER.id
             } else if (provider == AiProvider.GEMINI && primaryKey.isNotBlank()) {
                 prefs[Keys.TRANSCRIPTION_ENGINE] = TranscriptionEngine.GEMINI_AUDIO.id
-            }
-            if (!ollamaUrl.isNullOrBlank()) {
-                prefs[Keys.OLLAMA_BASE_URL] = ollamaUrl.trim()
             }
             prefs[Keys.FIRST_RUN_COMPLETE] = true
         }
@@ -203,13 +197,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun saveModelId(provider: AiProvider, modelId: String) {
         context.clipMintDataStore.edit { prefs ->
-            prefs[Keys.modelId(provider)] = modelId.trim().ifEmpty { provider.defaultModel }
-        }
-    }
-
-    suspend fun saveOllamaBaseUrl(url: String) {
-        context.clipMintDataStore.edit { prefs ->
-            prefs[Keys.OLLAMA_BASE_URL] = url.trim()
+            prefs[Keys.modelId(provider)] = AiProvider.normalizeModelId(provider, modelId)
         }
     }
 

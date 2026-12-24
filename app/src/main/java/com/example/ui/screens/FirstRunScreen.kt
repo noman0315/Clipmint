@@ -47,7 +47,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,14 +65,13 @@ import com.example.data.model.AiProvider
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FirstRunScreen(
-    onComplete: (AiProvider, String, String, String?) -> Unit,
+    onComplete: (AiProvider, String, String) -> Unit,
     onSkip: () -> Unit
 ) {
     val context = LocalContext.current
     var selectedProvider by rememberSaveable { mutableStateOf(AiProvider.GEMINI) }
     var primaryKey by rememberSaveable { mutableStateOf("") }
     var groqKey by rememberSaveable { mutableStateOf("") }
-    var ollamaUrl by rememberSaveable { mutableStateOf("http://192.168.1.100:11434") }
     var showPrimaryKey by rememberSaveable { mutableStateOf(false) }
     var showGroqKey by rememberSaveable { mutableStateOf(false) }
     var detectedHint by rememberSaveable { mutableStateOf<String?>(null) }
@@ -197,11 +195,7 @@ fun FirstRunScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (selectedProvider == AiProvider.OLLAMA) {
-                                    "Ollama server address"
-                                } else {
-                                    "${selectedProvider.displayName} API key"
-                                },
+                                text = "${selectedProvider.displayName} API key",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f)
@@ -232,57 +226,44 @@ fun FirstRunScreen(
                             }
                         }
 
-                        if (selectedProvider == AiProvider.OLLAMA) {
-                            OutlinedTextField(
-                                value = ollamaUrl,
-                                onValueChange = { ollamaUrl = it },
-                                label = { Text("Server URL on same Wi-Fi") },
-                                placeholder = { Text("http://192.168.1.100:11434") },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("first_run_ollama_url_input")
+                        OutlinedTextField(
+                            value = primaryKey,
+                            onValueChange = { input ->
+                                primaryKey = input
+                                val detected = AiProvider.detectFromKeyPrefix(input)
+                                if (detected != null && detected != selectedProvider) {
+                                    selectedProvider = detected
+                                    detectedHint = "Detected ${detected.displayName} key format."
+                                } else {
+                                    detectedHint = null
+                                }
+                            },
+                            label = { Text("Paste API key") },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Key, contentDescription = null)
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showPrimaryKey = !showPrimaryKey }) {
+                                    Icon(
+                                        imageVector = if (showPrimaryKey) Icons.Filled.VisibilityOff
+                                        else Icons.Filled.Visibility,
+                                        contentDescription = "Toggle key visibility"
+                                    )
+                                }
+                            },
+                            visualTransformation = if (showPrimaryKey) VisualTransformation.None
+                            else PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("first_run_primary_key_input")
+                        )
+                        detectedHint?.let {
+                            Text(
+                                text = it,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
                             )
-                        } else {
-                            OutlinedTextField(
-                                value = primaryKey,
-                                onValueChange = { input ->
-                                    primaryKey = input
-                                    val detected = AiProvider.detectFromKeyPrefix(input)
-                                    if (detected != null && detected != selectedProvider) {
-                                        selectedProvider = detected
-                                        detectedHint = "Detected ${detected.displayName} key format."
-                                    } else {
-                                        detectedHint = null
-                                    }
-                                },
-                                label = { Text("Paste API key") },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.Key, contentDescription = null)
-                                },
-                                trailingIcon = {
-                                    IconButton(onClick = { showPrimaryKey = !showPrimaryKey }) {
-                                        Icon(
-                                            imageVector = if (showPrimaryKey) Icons.Filled.VisibilityOff
-                                            else Icons.Filled.Visibility,
-                                            contentDescription = "Toggle key visibility"
-                                        )
-                                    }
-                                },
-                                visualTransformation = if (showPrimaryKey) VisualTransformation.None
-                                else PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("first_run_primary_key_input")
-                            )
-                            detectedHint?.let {
-                                Text(
-                                    text = it,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
                         }
 
                         if (selectedProvider != AiProvider.GROQ) {
@@ -346,12 +327,7 @@ fun FirstRunScreen(
                 Button(
                     onClick = {
                         val effectiveGroq = if (selectedProvider == AiProvider.GROQ) primaryKey else groqKey
-                        onComplete(
-                            selectedProvider,
-                            primaryKey,
-                            effectiveGroq,
-                            if (selectedProvider == AiProvider.OLLAMA) ollamaUrl else null
-                        )
+                        onComplete(selectedProvider, primaryKey, effectiveGroq)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
