@@ -63,7 +63,7 @@ jobs:
             IS_TAG="true"
           else
             APP_VERSION="$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -n1 | cut -d'"' -f2)"
-            APP_VERSION="${APP_VERSION:-1.1.1}"
+            APP_VERSION="${APP_VERSION:-1.2}"
             TAG="v${APP_VERSION}"
             TITLE="ClipMint v${APP_VERSION}"
             APK_NAME="ClipMint-v${APP_VERSION}.apk"

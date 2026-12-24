@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ClipMintApp
+import com.example.core.media.AppStorage
 import com.example.core.media.MediaEngineManager
 import com.example.core.media.Phase2PipelineRunner
 import com.example.core.media.SampleVideoDownloader
@@ -19,6 +20,7 @@ import com.example.core.ranking.HighlightRanker
 import com.example.core.ranking.ParsedPromptOptions
 import com.example.core.ranking.PromptParser
 import com.example.core.render.BatchZipExporter
+import com.example.core.render.BatchZipResult
 import com.example.core.render.ClipRenderer
 import com.example.core.render.RenderRequest
 import com.example.data.local.ClipEntity
@@ -1051,6 +1053,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastBatchZipFile = MutableStateFlow<File?>(null)
     val lastBatchZipFile: StateFlow<File?> = _lastBatchZipFile.asStateFlow()
 
+    private val _lastBatchZipResult = MutableStateFlow<BatchZipResult?>(null)
+    val lastBatchZipResult: StateFlow<BatchZipResult?> = _lastBatchZipResult.asStateFlow()
+
     private val _activePlayerClipId = MutableStateFlow<Long?>(null)
     val activePlayerClipId: StateFlow<Long?> = _activePlayerClipId.asStateFlow()
 
@@ -1166,8 +1171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _bRollFetching.value = true
             _bRollStatus.value = "Searching Pexels / Pixabay..."
-            val runDir = Phase2PipelineRunner.getRunDir(getApplication(), clip.runId)
-            val bRollDir = File(runDir, "broll")
+            val bRollDir = com.example.core.render.MediaLibraryManager.brollDir(getApplication())
             val res = com.example.core.render.BRollFetcher.fetchBRoll(
                 query = query,
                 destDir = bRollDir,
@@ -1345,19 +1349,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _batchZipInProgress.value = true
             _batchZipMessage.value = "Preparing batch ZIP..."
             _lastBatchZipFile.value = null
+            _lastBatchZipResult.value = null
             try {
                 val res = BatchZipExporter.exportClipsToZip(
                     context = getApplication(),
                     clips = clipsToExport
-                ) { done, total, msg ->
+                ) { _, _, msg ->
                     _batchZipMessage.value = msg
                 }
                 res.onSuccess { info ->
                     val sizeText = BatchZipExporter.formatSizeMb(info.totalBytes)
-                    val summary = "Saved ${info.clipCount} clip(s) + matching .txt titles/hashtags ($sizeText) → ${info.savedDisplayPath}"
+                    val summary = "Saved ${info.clipCount} clip(s) + .txt titles, descriptions & hashtags ($sizeText) → ${info.savedDisplayPath}"
                     _batchZipMessage.value = summary
                     _lastBatchZipFile.value = info.shareableZipFile
-                    onResult("Batch ZIP saved to ${info.savedDisplayPath}")
+                    _lastBatchZipResult.value = info
+                    onResult("ZIP saved to ${info.savedDisplayPath}")
                 }.onFailure { err ->
                     val msg = err.message ?: "Batch ZIP export failed."
                     _batchZipMessage.value = msg
@@ -1369,6 +1375,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onResult(msg)
             } finally {
                 _batchZipInProgress.value = false
+            }
+        }
+    }
+
+    fun saveZipToUri(zipFile: File, targetUri: Uri, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val res = BatchZipExporter.copyZipToUri(getApplication(), zipFile, targetUri)
+            res.onSuccess {
+                val msg = "Saved ${zipFile.name} to selected folder!"
+                _batchZipMessage.value = msg
+                onResult(msg)
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not save ZIP to selected folder."
+                _batchZipMessage.value = msg
+                onResult(msg)
             }
         }
     }
@@ -1584,9 +1605,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSpaceEstimateBytes(): Long {
         val ctx = getApplication<Application>()
-        val cacheBytes = dirSize(ctx.cacheDir)
-        val tempDir = ctx.getExternalFilesDir("sources")
-        return cacheBytes + (tempDir?.let { dirSize(it) } ?: 0L)
+        var total = 0L
+        ctx.cacheDir.listFiles()?.forEach { entry ->
+            if (AppStorage.shouldClearCacheEntry(entry)) total += entrySize(entry)
+        }
+        AppStorage.allSourceDirs(ctx).forEach { dir ->
+            total += dirSize(dir)
+        }
+        AppStorage.allRunsBaseDirs(ctx).forEach { baseDir ->
+            baseDir.listFiles()?.forEach { runDir ->
+                if (runDir.isDirectory && runDir.name.startsWith("run_")) {
+                    runDir.listFiles()?.forEach { entry ->
+                        if (AppStorage.isDisposableRunEntry(entry)) {
+                            total += entrySize(entry)
+                        }
+                    }
+                }
+            }
+        }
+        return total
     }
 
     fun clearTemporarySpace(onDone: (String) -> Unit) {
@@ -1594,15 +1631,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val ctx = getApplication<Application>()
             val freedMb = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val before = clearSpaceEstimateBytes()
-                ctx.cacheDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
-                ctx.getExternalFilesDir("sources")?.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                ctx.cacheDir.listFiles()?.forEach { entry ->
+                    if (AppStorage.shouldClearCacheEntry(entry)) {
+                        runCatching { entry.deleteRecursively() }
+                    }
+                }
+                AppStorage.allSourceDirs(ctx).forEach { dir ->
+                    dir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                }
+                AppStorage.allRunsBaseDirs(ctx).forEach { baseDir ->
+                    baseDir.listFiles()?.forEach { runDir ->
+                        if (runDir.isDirectory && runDir.name.startsWith("run_")) {
+                            runDir.listFiles()?.forEach { entry ->
+                                if (AppStorage.isDisposableRunEntry(entry)) {
+                                    runCatching { entry.deleteRecursively() }
+                                }
+                            }
+                        }
+                    }
+                }
                 before / (1024.0 * 1024.0)
             }
-            onDone(String.format("Cleared %.1f MB of cached/source files.", freedMb))
+            onDone(
+                String.format(
+                    "Cleared %.1f MB of used videos, .SRT & temp files. Kept SFX, reactions, music, B-roll, clips & transcripts safe.",
+                    freedMb
+                )
+            )
         }
     }
 
+    private fun entrySize(entry: java.io.File): Long =
+        if (entry.isDirectory) dirSize(entry) else if (entry.exists()) entry.length() else 0L
+
     private fun dirSize(dir: java.io.File): Long {
+        if (!dir.exists()) return 0L
         var total = 0L
         dir.walkTopDown().forEach { f ->
             if (f.isFile) total += f.length()

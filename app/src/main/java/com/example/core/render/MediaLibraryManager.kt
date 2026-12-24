@@ -59,11 +59,13 @@ object MediaLibraryManager {
 
     private val AUDIO_EXTS = setOf("mp3", "wav", "m4a", "aac", "ogg", "flac")
     private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif")
+    private val VIDEO_EXTS = setOf("mp4", "webm", "mov", "mkv")
 
     fun musicDir(context: Context): File = File(context.filesDir, "music_library").apply { mkdirs() }
     fun sfxDir(context: Context): File = File(context.filesDir, "sfx_library").apply { mkdirs() }
     fun reactionDir(context: Context): File = File(context.filesDir, "reaction_library").apply { mkdirs() }
     fun logoDir(context: Context): File = File(context.filesDir, "logo_library").apply { mkdirs() }
+    fun brollDir(context: Context): File = File(context.filesDir, "broll_library").apply { mkdirs() }
 
     fun listMusicTracks(context: Context): List<File> =
         musicDir(context).listFiles()?.filter { it.isFile && it.extension.lowercase() in AUDIO_EXTS }
@@ -79,6 +81,10 @@ object MediaLibraryManager {
 
     fun listLogos(context: Context): List<File> =
         logoDir(context).listFiles()?.filter { it.isFile && it.extension.lowercase() in IMAGE_EXTS }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+
+    fun listBRollVideos(context: Context): List<File> =
+        brollDir(context).listFiles()?.filter { it.isFile && it.extension.lowercase() in VIDEO_EXTS }
             ?.sortedByDescending { it.lastModified() } ?: emptyList()
 
     fun musicVolumeForLevel(level: String): Float = when (level.lowercase()) {

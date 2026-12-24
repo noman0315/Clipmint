@@ -33,8 +33,7 @@ object SampleVideoDownloader {
         .build()
 
     suspend fun downloadTestVideo(context: Context): Result<Uri> = withContext(Dispatchers.IO) {
-        val dir = context.getExternalFilesDir("sources") ?: File(context.filesDir, "sources")
-        dir.mkdirs()
+        val dir = AppStorage.sourcesDir(context)
         val outFile = File(dir, SAMPLE_FILENAME)
         if (outFile.exists() && outFile.length() > 50_000L) {
             return@withContext Result.success(Uri.fromFile(outFile))

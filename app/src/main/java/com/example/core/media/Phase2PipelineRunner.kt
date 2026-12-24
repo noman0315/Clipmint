@@ -32,10 +32,8 @@ object Phase2PipelineRunner {
         return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
-    fun getRunDir(context: Context, runId: Long): File {
-        val base = context.getExternalFilesDir("runs") ?: File(context.filesDir, "runs")
-        return File(base, "run_$runId").apply { mkdirs() }
-    }
+    fun getRunDir(context: Context, runId: Long): File =
+        AppStorage.resolveRunDir(context, runId)
 
     fun saveRunMeta(
         runDir: File,

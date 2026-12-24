@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -64,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.render.BatchZipExporter
+import com.example.core.render.BatchZipResult
 import com.example.data.local.ClipEntity
 import com.example.data.local.ClipRunEntity
 import com.example.ui.theme.AccentRed
@@ -133,7 +138,9 @@ fun ClipsScreen(
     batchZipInProgress: Boolean = false,
     batchZipMessage: String? = null,
     lastBatchZipFile: File? = null,
+    lastBatchZipResult: BatchZipResult? = null,
     onDownloadAllZip: (List<ClipEntity>) -> Unit = {},
+    onSaveZipToUri: (File, Uri) -> Unit = { _, _ -> },
     runs: List<ClipRunEntity> = emptyList(),
     onDeleteRun: (Long) -> Unit = {}
 ) {
@@ -142,6 +149,15 @@ fun ClipsScreen(
     var dateFilter by rememberSaveable { mutableStateOf(ClipDateFilter.ANY_TIME) }
     var sortMode by rememberSaveable { mutableStateOf(ClipSortMode.RANKED) }
     var pendingDeleteRun by remember { mutableStateOf<RunClipGroup?>(null) }
+    var dismissedZipName by rememberSaveable { mutableStateOf<String?>(null) }
+    val saveZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val file = lastBatchZipFile
+        if (uri != null && file != null && file.exists()) {
+            onSaveZipToUri(file, uri)
+        }
+    }
 
     val runsById = remember(runs) { runs.associateBy { it.id } }
 
@@ -200,8 +216,72 @@ fun ClipsScreen(
         clips.count { it.filePath.isBlank() || !File(it.filePath).exists() }
     }
     val allRenderedClips = remember(clips) {
-        clips.filter { it.filePath.isNotBlank() && File(it.filePath).exists() }
+        clips.filter { it.filePath.isNotBlank() && File(it.filePath).let { f -> f.exists() && f.length() > 0L } }
             .sortedWith(compareByDescending<ClipEntity> { it.createdAtMillis }.thenBy { it.rank })
+    }
+
+    val activeZipDialog = lastBatchZipResult?.takeIf {
+        !batchZipInProgress && it.shareableZipFile.exists() && it.fileName != dismissedZipName
+    }
+    activeZipDialog?.let { info ->
+        AlertDialog(
+            onDismissRequest = { dismissedZipName = info.fileName },
+            title = { Text("ZIP ready") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Packed ${info.clipCount} clip(s) + matching .txt files and ${BatchZipExporter.COMBINED_METADATA_FILE} with title, description & hashtags (${BatchZipExporter.formatSizeMb(info.totalBytes)})."
+                    )
+                    Text(
+                        text = if (info.savedToDownloads) "Saved to: ${info.savedDisplayPath}"
+                        else "Saved in app folder: ${info.savedDisplayPath}\nTap \"Save to folder\" below to copy it to Downloads or any folder.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        saveZipLauncher.launch(info.fileName)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("zip_ready_save_button")
+                ) {
+                    Icon(Icons.Filled.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save to folder")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                val intent = BatchZipExporter.buildZipShareIntent(
+                                    context = context,
+                                    zipFile = info.shareableZipFile,
+                                    title = "ClipMint batch (${info.clipCount} clips)"
+                                )
+                                context.startActivity(
+                                    android.content.Intent.createChooser(intent, "Share clips ZIP")
+                                )
+                            }.onFailure {
+                                Toast.makeText(context, "Could not share ZIP.", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("zip_ready_share_button")
+                    ) {
+                        Text("Share")
+                    }
+                    TextButton(
+                        onClick = { dismissedZipName = info.fileName },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Done")
+                    }
+                }
+            }
+        )
     }
 
     pendingDeleteRun?.let { target ->
@@ -433,6 +513,20 @@ fun ClipsScreen(
                                 )
                             }
                             if (lastBatchZipFile != null && lastBatchZipFile.exists() && !batchZipInProgress) {
+                                OutlinedButton(
+                                    onClick = { saveZipLauncher.launch(lastBatchZipFile.name) },
+                                    shape = CircleShape,
+                                    border = clipMintCardBorder(),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clips_save_zip_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SaveAlt,
+                                        contentDescription = "Save ZIP to folder",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                                 OutlinedButton(
                                     onClick = {
                                         runCatching {

@@ -149,6 +149,7 @@ class MainActivity : ComponentActivity() {
             val batchZipInProgress by viewModel.batchZipInProgress.collectAsStateWithLifecycle()
             val batchZipMessage by viewModel.batchZipMessage.collectAsStateWithLifecycle()
             val lastBatchZipFile by viewModel.lastBatchZipFile.collectAsStateWithLifecycle()
+            val lastBatchZipResult by viewModel.lastBatchZipResult.collectAsStateWithLifecycle()
             val activePlayerClipId by viewModel.activePlayerClipId.collectAsStateWithLifecycle()
             val activeClipEdits by viewModel.activeClipEdits.collectAsStateWithLifecycle()
             val activeClipWords by viewModel.activeClipWords.collectAsStateWithLifecycle()
@@ -418,8 +419,18 @@ class MainActivity : ComponentActivity() {
                                         batchZipInProgress = batchZipInProgress,
                                         batchZipMessage = batchZipMessage,
                                         lastBatchZipFile = lastBatchZipFile,
+                                        lastBatchZipResult = lastBatchZipResult,
                                         onDownloadAllZip = { renderedClips ->
                                             viewModel.downloadAllClipsAsZip(renderedClips) { msg ->
+                                                android.widget.Toast.makeText(
+                                                    this@MainActivity,
+                                                    msg,
+                                                    android.widget.Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        },
+                                        onSaveZipToUri = { zipFile, uri ->
+                                            viewModel.saveZipToUri(zipFile, uri) { msg ->
                                                 android.widget.Toast.makeText(
                                                     this@MainActivity,
                                                     msg,

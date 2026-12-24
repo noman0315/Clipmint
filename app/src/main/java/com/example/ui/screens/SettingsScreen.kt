@@ -699,6 +699,17 @@ fun SettingsScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Text("Storage & cleanup", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Working folder: Android/media/com.aistudio.clipmint.vxrkqz/",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Source videos, .SRT/.VTT subtitles, audio chunks, and temp renders live in Android/media so Android 10+ File Managers can delete old files directly—no Shizuku needed. Sound effects, reactions, music, Pexels/Pixabay B-roll, saved clips, and transcripts are kept safe. Deleting a run's source video prevents re-rendering edits for that old run.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OutlinedButton(
                     onClick = {
                         onClearSpace { msg -> clearSpaceMessage = msg }
@@ -710,7 +721,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Clear space (keep clips & transcripts)")
+                    Text("Clear used videos, .SRT & temp files")
                 }
                 clearSpaceMessage?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)

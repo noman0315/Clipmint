@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <external-media-path name="clipmint_media" path="." />
     <external-files-path name="clipmint_runs" path="runs/" />
     <external-files-path name="clipmint_sources" path="sources/" />
+    <external-files-path name="clipmint_ext_exports" path="exports/" />
     <files-path name="internal_runs" path="runs/" />
+    <files-path name="internal_exports" path="exports/" />
     <cache-path name="clipmint_cache" path="." />
 </paths>
