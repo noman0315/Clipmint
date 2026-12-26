@@ -1,12 +1,14 @@
 package com.example.core.media
 
 import android.content.Context
+import android.os.Build
 import com.example.data.model.SelfTestReport
 import com.yausername.ffmpeg.FFmpeg
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -40,19 +42,129 @@ object MediaEngineManager {
     @Volatile
     private var lastWorkingFfmpegPath: String? = null
 
+    /**
+     * Minimal Termux runtime libraries required by youtubedl-android's bundled libffmpeg.so
+     * (and its transitive libs: librubberband, libfontconfig, libx265, libsrt, libglib-2.0)
+     * that were previously shipped inside libpython.zip.so before yt-dlp was removed.
+     */
+    val FFMPEG_RUNTIME_LIBS: List<String> = listOf(
+        "libandroid-posix-semaphore.so",
+        "libandroid-support.so",
+        "libc++_shared.so",
+        "libcrypto.so.3",
+        "libexpat.so.1"
+    )
+
+    internal fun selectBestAbi(
+        nativeLibDirName: String,
+        supportedAbis: List<String>,
+        availableAbis: Set<String>
+    ): String? {
+        val fromNativeDir = when (nativeLibDirName.lowercase()) {
+            "arm64", "arm64-v8a" -> "arm64-v8a"
+            "x86_64", "amd64" -> "x86_64"
+            else -> null
+        }
+        if (fromNativeDir != null && fromNativeDir in availableAbis) return fromNativeDir
+        return supportedAbis.firstOrNull { it in availableAbis }
+            ?: availableAbis.firstOrNull()
+    }
+
+    fun ffmpegRuntimeLibDir(context: Context): File =
+        File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
+
+    private fun hasAllRuntimeLibs(dir: File): Boolean =
+        FFMPEG_RUNTIME_LIBS.all { name ->
+            File(dir, name).let { it.exists() && it.length() > 0L }
+        }
+
+    fun ensureFfmpegRuntimeLibs(context: Context): Pair<Int, String?> {
+        val appCtx = context.applicationContext
+        val availableAbis = try {
+            appCtx.assets.list("ffmpeg_deps")?.toSet().orEmpty()
+        } catch (_: Exception) {
+            emptySet()
+        }
+        if (availableAbis.isEmpty()) {
+            return 0 to "Bundled assets/ffmpeg_deps folder missing."
+        }
+        val nativeDirName = File(appCtx.applicationInfo.nativeLibraryDir).name
+        val abi = selectBestAbi(
+            nativeLibDirName = nativeDirName,
+            supportedAbis = Build.SUPPORTED_ABIS.toList(),
+            availableAbis = availableAbis
+        ) ?: return 0 to "No matching ABI in assets/ffmpeg_deps (available=${availableAbis.joinToString()})."
+
+        val targetDirs = listOf(
+            ffmpegRuntimeLibDir(appCtx),
+            File(appCtx.filesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
+        )
+        val primaryTarget = targetDirs.firstOrNull { dir ->
+            try {
+                dir.mkdirs()
+                dir.exists() && dir.canWrite()
+            } catch (_: Exception) {
+                false
+            }
+        } ?: ffmpegRuntimeLibDir(appCtx)
+
+        var copiedCount = 0
+        return try {
+            primaryTarget.mkdirs()
+            for (name in FFMPEG_RUNTIME_LIBS) {
+                val assetPath = "ffmpeg_deps/$abi/$name"
+                val outFile = File(primaryTarget, name)
+                val expectedSize = try {
+                    appCtx.assets.openFd(assetPath).use { it.length }
+                } catch (_: Exception) {
+                    -1L
+                }
+                if (outFile.exists() && outFile.length() > 0L && (expectedSize <= 0L || outFile.length() == expectedSize)) {
+                    continue
+                }
+                val tmpFile = File(primaryTarget, "$name.tmp")
+                appCtx.assets.open(assetPath).use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                tmpFile.setReadable(true, false)
+                tmpFile.setExecutable(true, false)
+                if (outFile.exists()) outFile.delete()
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                outFile.setReadable(true, false)
+                outFile.setExecutable(true, false)
+                copiedCount++
+            }
+            copiedCount to null
+        } catch (e: Exception) {
+            copiedCount to "FFmpeg runtime libs copy failed ($abi): ${e.message}"
+        }
+    }
+
     suspend fun ensureInitialized(context: Context): Pair<Boolean, String?> =
         withContext(Dispatchers.IO) {
-            if (initialized) return@withContext true to null
             val appCtx = context.applicationContext
-            var ffErr: String? = null
-            try {
-                FFmpeg.getInstance().init(appCtx)
-            } catch (e: Exception) {
-                ffErr = "FFmpeg init: ${e.message}"
+            val libDir = ffmpegRuntimeLibDir(appCtx)
+            if (initialized && hasAllRuntimeLibs(libDir)) {
+                return@withContext true to null
             }
-            val ok = ffErr == null
+            var ffErr: String? = null
+            if (!initialized) {
+                try {
+                    FFmpeg.getInstance().init(appCtx)
+                } catch (e: Exception) {
+                    ffErr = "FFmpeg init: ${e.message}"
+                }
+            }
+            val (_, depsErr) = ensureFfmpegRuntimeLibs(appCtx)
+            val combinedErr = listOfNotNull(ffErr, depsErr).joinToString(" | ").ifBlank { null }
+            val ok = ffErr == null && depsErr == null
             if (ok) initialized = true
-            ok to ffErr
+            ok to combinedErr
         }
 
     fun getFfmpegCandidates(context: Context): List<File> {
@@ -118,6 +230,9 @@ object MediaEngineManager {
         val ytDlpVersion = "Removed (local video mode)"
         val ytOk = false
         logBuilder.appendLine("yt-dlp removed to reduce app size; local video + bundled FFmpeg active.")
+        val runtimeLibDir = ffmpegRuntimeLibDir(appCtx)
+        val presentDeps = FFMPEG_RUNTIME_LIBS.filter { File(runtimeLibDir, it).let { f -> f.exists() && f.length() > 0L } }
+        logBuilder.appendLine("FFmpeg runtime libs (${presentDeps.size}/${FFMPEG_RUNTIME_LIBS.size}): ${presentDeps.joinToString(", ")}")
         if (initErr != null) logBuilder.appendLine("Init note: $initErr")
 
         val nativeDir = File(appCtx.applicationInfo.nativeLibraryDir)
@@ -352,6 +467,7 @@ object MediaEngineManager {
         timeoutSeconds: Long = 240L,
         onProgress: (percent: Int, rawLine: String) -> Unit = { _, _ -> }
     ): FfmpegResult = withContext(Dispatchers.IO) {
+        ensureInitialized(context)
         val binary = locateFfmpegBinary(context)
             ?: return@withContext FfmpegResult(-1, "FFmpeg binary not found on this device.")
 

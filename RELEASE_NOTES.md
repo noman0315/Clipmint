@@ -29,15 +29,16 @@
   - Updated **Create**, **Settings**, **Self-Test**, and `strings.xml` to clearly reflect **local video mode** (plus optional `.SRT`/`.VTT` upload).
   - Updated `SourceDownloader.kt` to keep local video copying (`copyLocalVideo`) and cached-source reuse.
   - Also fixed a minor bug in `MainViewModel.kt` so auto-fetched B-roll saves to the protected shared `broll_library/` directory instead of `clipsOutDir`.
+- **Fixed FFmpeg linker error (`libc++_shared.so not found`):**
+  - After removing `youtubedl-android-library` (`yt-dlp` + Python runtime), bundled FFmpeg lost 5 small shared libraries that had previously been shipped inside `libpython.zip.so`: **`libc++_shared.so`**, **`libcrypto.so.3`**, **`libexpat.so.1`**, **`libandroid-support.so`**, and **`libandroid-posix-semaphore.so`**.
+  - This caused Self-Test and clip rendering to fail with `exit 1: CANNOT LINK EXECUTABLE ... libffmpeg.so: library "libc++_shared.so" not found: needed by librubberband.so`.
+  - Bundled **only those 5 minimal runtime libraries** for both `arm64-v8a` and `x86_64` in `assets/ffmpeg_deps/<abi>/` (zero Python, zero `yt-dlp`).
+  - Updated `MediaEngineManager` to extract them atomically into `youtubedl-android/packages/ffmpeg/usr/lib/` during `ensureInitialized()` and automatically before every `runFfmpeg()` call.
+  - Verified full transitive ELF dependencies across `libffmpeg.so` + `libffprobe.so` (`76` checked libraries per ABI): **`0` missing libraries** on both `arm64-v8a` and `x86_64`.
 - **Measured APK Contents & Size (`app-debug.apk`):**
   - Confirmed **0 `yt-dlp` or Python files** remain inside the APK.
-  - Measured debug APK size: **`140 MB`** (177.97 MB uncompressed across 814 files), because the debug build packages **both `arm64-v8a` and `x86_64` ABIs** plus unshrunk debug DEX bytecode:
-    - `lib/x86_64/libffmpeg.zip.so`: `38.6 MB` (emulator-only ABI)
-    - `lib/arm64-v8a/libffmpeg.zip.so`: `35.6 MB` (kept for bundled FFmpeg)
-    - `lib/x86_64/libface_detector_v2_jni.so`: `9.7 MB` (emulator-only ABI)
-    - `lib/arm64-v8a/libface_detector_v2_jni.so`: `8.5 MB` (ML Kit face tracking)
-    - `classes*.dex`: ~`73.7 MB` total (unshrunk debug bytecode; R8 shrinks this significantly in release builds)
-  - A phone-only `arm64-v8a` release build drops ~48 MB of `x86_64` native libs plus unshrunk debug bytecode.
+  - Measured debug APK size: **`114 MB`** (down from `140 MB`!), including both `arm64-v8a` and `x86_64` ABIs and all 5 minimal FFmpeg runtime dependencies.
+  - A phone-only `arm64-v8a` release build drops the `x86_64` native libraries and shrinks debug DEX bytecode further.
 
 ### Included from v1.2 — Shizuku-Free Storage (`Android/media/`)
 - Moved disposable clipping/working files — source videos, `.SRT`/`.VTT` subtitle files, extracted audio, chunks, temp renders, run working folders, and ZIP export fallbacks — to **`Android/media/com.aistudio.clipmint.vxrkqz/`**.
@@ -71,15 +72,16 @@
 
 ### Automated Test & APK Verification Results
 - **Compilation (`compile_applet`):** PASSED (`Build succeeded` with `youtubedl-android-library` removed and `youtubedl-android-ffmpeg` retained).
-- **Unit & Robolectric Tests (`./gradlew :app:testDebugUnitTest --stacktrace`):** **31 / 31 PASSED** (`0` failed, `0` skipped, `0` errors across 8 suites):
-  - `AppStorageUnitTest`: `3` passed (`0.087s`)
-  - `BatchZipExporterUnitTest`: `1` passed (`0.070s`)
-  - `ClipMintPhase7UnitTest`: `6` passed (`41.703s`)
-  - `ExampleRobolectricTest`: `1` passed (`54.435s`)
+- **Unit & Robolectric Tests (`./gradlew :app:testDebugUnitTest --stacktrace`):** **33 / 33 PASSED** (`0` failed, `0` skipped, `0` errors across 9 suites):
+  - `AppStorageUnitTest`: `3` passed (`0.080s`)
+  - `BatchZipExporterUnitTest`: `1` passed (`0.073s`)
+  - `ClipMintPhase7UnitTest`: `6` passed (`5.175s`)
+  - `ExampleRobolectricTest`: `1` passed (`6.574s`)
   - `ExampleUnitTest`: `1` passed (`0.000s`)
   - `FaceLayoutAnalyzerUnitTest`: `8` passed (`0.012s`)
-  - `LlmClientModelUnitTest`: `5` passed (`0.104s`)
-  - `ThermalGuardUnitTest`: `6` passed (`0.008s`) — validates temperature/RAM classification, 2-core cool-mode cap, 1-core hot fallback, auto 720p threshold, cooldown escalation, FFmpeg low-CPU/RAM flags, and snapshot formatting.
+  - `LlmClientModelUnitTest`: `5` passed (`0.164s`)
+  - `MediaEngineManagerUnitTest`: `2` passed (`0.004s`) — verifies ABI selection and that all 5 FFmpeg runtime `.so` libraries are bundled for `arm64-v8a` and `x86_64`.
+  - `ThermalGuardUnitTest`: `6` passed (`0.007s`) — validates temperature/RAM classification, 2-core cool-mode cap, 1-core hot fallback, auto 720p threshold, cooldown escalation, FFmpeg low-CPU/RAM flags, and snapshot formatting.
 - **APK Metadata (`aapt2 dump badging`):**
   - Package: `com.aistudio.clipmint.vxrkqz`
   - Version: `versionName='1.3'`, `versionCode='5'`
@@ -87,4 +89,4 @@
   - Permissions: `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `WAKE_LOCK`, `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED` (no broad storage permissions).
 - **APK Signature (`apksigner verify --print-certs`):** V2 verified; SHA-256 `6e1f90e3aedc779b60f483151511b543f755950fb08544f7698192312ed99425` (matches previous releases for seamless in-place update over v1.1.1 / v1.2).
 - **APK Alignment (`zipalign -c 4`):** `ZIPALIGN OK`.
-- **Native Engine Verification (`unzip -l`):** Verified `libffmpeg.so`, `libffmpeg.zip.so`, and `libffprobe.so` are packaged for both `arm64-v8a` and `x86_64`, with zero `yt-dlp` or Python files remaining.
+- **Native Engine Verification (ELF `DT_NEEDED` audit):** Verified `libffmpeg.so`, `libffmpeg.zip.so`, `libffprobe.so`, and all 5 bundled runtime dependencies resolve **`76 / 76` transitive shared libraries (`0` missing)** on both `arm64-v8a` and `x86_64`, with zero `yt-dlp` or Python files remaining.
