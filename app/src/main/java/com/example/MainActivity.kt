@@ -63,7 +63,6 @@ import com.example.ui.screens.CreateScreen
 import com.example.ui.screens.FirstRunScreen
 import com.example.ui.screens.SelfTestScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.YouTubeSignInScreen
 import com.example.ui.theme.ClipMintTheme
 
 private object Routes {
@@ -71,7 +70,6 @@ private object Routes {
     const val CLIPS = "clips"
     const val SETTINGS = "settings"
     const val SELF_TEST = "self_test"
-    const val YOUTUBE_SIGN_IN = "youtube_sign_in"
     const val PLAYER = "player"
 }
 
@@ -146,6 +144,7 @@ class MainActivity : ComponentActivity() {
             val sampleDownloading by viewModel.sampleDownloading.collectAsStateWithLifecycle()
             val renderingClipId by viewModel.renderingClipId.collectAsStateWithLifecycle()
             val renderMessage by viewModel.renderMessage.collectAsStateWithLifecycle()
+            val thermalSnapshot by viewModel.thermalSnapshot.collectAsStateWithLifecycle()
             val batchZipInProgress by viewModel.batchZipInProgress.collectAsStateWithLifecycle()
             val batchZipMessage by viewModel.batchZipMessage.collectAsStateWithLifecycle()
             val lastBatchZipFile by viewModel.lastBatchZipFile.collectAsStateWithLifecycle()
@@ -346,7 +345,6 @@ class MainActivity : ComponentActivity() {
                                         onStopRun = viewModel::stopActiveRun,
                                         onClearPipelineCard = viewModel::clearPipelineCard,
                                         onSaveApiKey = viewModel::saveApiKey,
-                                        onOpenYouTubeSignIn = { navController.navigate(Routes.YOUTUBE_SIGN_IN) },
                                         onOpenSelfTest = { navController.navigate(Routes.SELF_TEST) },
                                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                                         parsedPromptReply = parsedPrompt.reply,
@@ -354,6 +352,7 @@ class MainActivity : ComponentActivity() {
                                         rankingStatus = rankingStatus,
                                         isRendering = renderingClipId != null,
                                         renderMessage = renderMessage,
+                                        thermalSnapshot = thermalSnapshot,
                                         onParsePrompt = { text -> viewModel.parsePrompt(text) },
                                         onSavePrompt = viewModel::savePrompt,
                                         onRankTranscript = { prompt, kind ->
@@ -405,6 +404,7 @@ class MainActivity : ComponentActivity() {
                                         runCount = runs.size,
                                         renderingClipId = renderingClipId,
                                         renderMessage = renderMessage,
+                                        thermalSnapshot = thermalSnapshot,
                                         onRenderClip = { clip -> viewModel.renderClip(clip) },
                                         onPlayClip = { clip ->
                                             viewModel.selectClipForPlayer(clip.id)
@@ -517,6 +517,8 @@ class MainActivity : ComponentActivity() {
                                         onSetTranscriptionEngine = viewModel::setTranscriptionEngine,
                                         onSetChunkConfig = viewModel::setChunkConfig,
                                         onSetVideoEncoder = viewModel::setVideoEncoder,
+                                        onSetThermalGuard = viewModel::setThermalGuardEnabled,
+                                        onSetCoolRenderMode = viewModel::setCoolRenderMode,
                                         onSetThemeMode = viewModel::setThemeMode,
                                         onSetLanguage = viewModel::setLanguage,
                                         onSetDailyApiCap = viewModel::setDailyApiCap,
@@ -524,6 +526,7 @@ class MainActivity : ComponentActivity() {
                                         onOpenSelfTest = { navController.navigate(Routes.SELF_TEST) },
                                         onUpdateYtDlp = viewModel::updateYtDlpEngine,
                                         onClearSpace = viewModel::clearTemporarySpace,
+                                        thermalSnapshot = thermalSnapshot,
                                         channelProfiles = channelProfiles,
                                         onAddProfile = viewModel::addChannelProfile,
                                         onSelectProfile = viewModel::selectChannelProfile,
@@ -544,12 +547,6 @@ class MainActivity : ComponentActivity() {
                                         onRunSelfTest = viewModel::runSelfTest,
                                         onUpdateYtDlp = viewModel::updateYtDlpEngine,
                                         onTestWhisper = viewModel::testGroqWhisper,
-                                        onBack = { navController.popBackStack() }
-                                    )
-                                }
-                                composable(Routes.YOUTUBE_SIGN_IN) {
-                                    YouTubeSignInScreen(
-                                        onSaveCookies = viewModel::saveYouTubeCookiesFromWebView,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }

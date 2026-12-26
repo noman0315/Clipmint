@@ -194,34 +194,6 @@ fun SelfTestScreen(
                     Spacer(Modifier.width(6.dp))
                     Text(if (isRunning) "Testing..." else "Run self-test")
                 }
-
-                OutlinedButton(
-                    onClick = onUpdateYtDlp,
-                    enabled = !ytDlpUpdating,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("update_ytdlp_button")
-                ) {
-                    if (ytDlpUpdating) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (ytDlpUpdating) "Updating..." else "Update yt-dlp")
-                }
-            }
-
-            ytDlpUpdateStatus?.let { status ->
-                Text(
-                    text = status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
             }
 
             // Whisper Transcription Check Card
@@ -289,7 +261,7 @@ fun SelfTestScreen(
                 }
             }
 
-            // Downloader Check Card
+            // Local Video Mode Card (yt-dlp removed)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = clipMintCardColors(),
@@ -301,17 +273,13 @@ fun SelfTestScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Downloader engine (yt-dlp)",
+                        text = "Lightweight local-video mode",
                         style = MaterialTheme.typography.titleMedium
                     )
                     CheckRow(
-                        label = "yt-dlp runtime initialized",
-                        passed = report.ytDlpInitialized,
-                        detail = if (report.ytDlpInitialized) {
-                            "Version: ${report.ytDlpVersion.ifBlank { "ready" }}"
-                        } else {
-                            report.ytDlpError ?: "Not checked yet"
-                        }
+                        label = "yt-dlp removed to reduce app size",
+                        passed = true,
+                        detail = "Pick local videos directly in Create. Bundled FFmpeg stays active for audio, captions & rendering."
                     )
                 }
             }

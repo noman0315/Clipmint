@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.clipmint.vxrkqz"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.2"
+    versionCode = 5
+    versionName = "1.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -135,7 +135,8 @@ dependencies {
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
-  implementation(libs.youtubedl.android.library)
+  // Removed yt-dlp + Python runtime to reduce APK size; keep bundled FFmpeg for rendering.
+  // implementation(libs.youtubedl.android.library)
   implementation(libs.youtubedl.android.ffmpeg)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

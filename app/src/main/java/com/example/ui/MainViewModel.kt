@@ -23,6 +23,8 @@ import com.example.core.render.BatchZipExporter
 import com.example.core.render.BatchZipResult
 import com.example.core.render.ClipRenderer
 import com.example.core.render.RenderRequest
+import com.example.core.render.ThermalGuard
+import com.example.core.render.ThermalSnapshot
 import com.example.data.local.ClipEntity
 import com.example.data.local.ClipRunEntity
 import com.example.data.local.SavedPromptEntity
@@ -107,8 +109,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _channelError = MutableStateFlow<String?>(null)
     val channelError: StateFlow<String?> = _channelError.asStateFlow()
 
-    private val _cookiesImported = MutableStateFlow(SourceDownloader.hasCookiesFile(application))
+    private val _cookiesImported = MutableStateFlow(false)
     val cookiesImported: StateFlow<Boolean> = _cookiesImported.asStateFlow()
+
+    private val _thermalSnapshot = MutableStateFlow(ThermalGuard.readSnapshot(application))
+    val thermalSnapshot: StateFlow<ThermalSnapshot> = _thermalSnapshot.asStateFlow()
+
+    fun refreshThermalSnapshot() {
+        _thermalSnapshot.value = ThermalGuard.readSnapshot(getApplication())
+    }
 
     private val _pipelineState = MutableStateFlow(PipelineProgressUi())
     val pipelineState: StateFlow<PipelineProgressUi> = _pipelineState.asStateFlow()
@@ -345,13 +354,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     for ((idx, clip) in savedEntities.withIndex()) {
                         if (pipelineStopped) break
+                        val (safeToRender, snap) = ThermalGuard.waitForSafeRenderWindow(
+                            context = appCtx,
+                            enabled = settings.value.thermalGuardEnabled,
+                            coolModeEnabled = settings.value.coolRenderMode,
+                            isStopped = { pipelineStopped },
+                            onSnapshot = { _thermalSnapshot.value = it },
+                            onWaitingMessage = { msg ->
+                                _rankingStatus.value = msg
+                                _renderMessage.value = msg
+                                com.example.core.media.PipelineForegroundService.update(
+                                    appCtx,
+                                    "ClipMint • Thermal Guard",
+                                    msg,
+                                    ((idx.toDouble() / savedEntities.size.coerceAtLeast(1)) * 100).toInt()
+                                )
+                            }
+                        )
+                        if (!safeToRender) {
+                            lastRenderErr = "Paused safely by Thermal Guard (${snap.summary}). Tap 'Render pending' in Your Clips when your phone cools down."
+                            _renderMessage.value = lastRenderErr
+                            break
+                        }
                         _renderingClipId.value = clip.id
-                        val stepMsg = "Step 4/4: Rendering clip ${idx + 1}/${savedEntities.size} ($aspectRatio)..."
+                        val stepMsg = "Step 4/4: Rendering clip ${idx + 1}/${savedEntities.size} ($aspectRatio • ${snap.tempLabel})..."
                         _rankingStatus.value = stepMsg
                         com.example.core.media.PipelineForegroundService.update(
                             appCtx,
                             "ClipMint • Rendering (${idx + 1}/${savedEntities.size})",
-                            clip.title,
+                            "${clip.title} • ${snap.level.label}",
                             ((idx.toDouble() / savedEntities.size.coerceAtLeast(1)) * 100).toInt()
                         )
 
@@ -383,7 +414,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _renderMessage.value = "Clip ${idx + 1}/${savedEntities.size}: Fetching stock B-roll ($bQuery)..."
                             val bRes = com.example.core.render.BRollFetcher.fetchBRoll(
                                 query = bQuery,
-                                destDir = clipsOutDir,
+                                destDir = com.example.core.render.MediaLibraryManager.brollDir(appCtx),
                                 pexelsKey = settings.value.pexelsKey,
                                 pixabayKey = settings.value.pixabayKey
                             )
@@ -416,7 +447,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
                                 encoderMode = settings.value.videoEncoder,
                                 editOptions = opts,
-                                languageCode = opts.languageCode
+                                languageCode = opts.languageCode,
+                                coolRenderMode = settings.value.coolRenderMode,
+                                thermalGuardEnabled = settings.value.thermalGuardEnabled
                             ),
                             selfTest = selfTestReport.value
                         ) { pct, msg ->
@@ -439,9 +472,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _renderMessage.value = lastRenderErr
                         }
 
-                        // Let hardware MediaCodec cleanly release buffers between clips
+                        // Let hardware MediaCodec buffers, native RAM, and heat dissipate between clips
+                        val afterSnap = ThermalGuard.readSnapshot(appCtx)
+                        _thermalSnapshot.value = afterSnap
                         if (idx < savedEntities.lastIndex) {
-                            kotlinx.coroutines.delay(300L)
+                            val coolMs = ThermalGuard.recommendedCooldownMs(afterSnap.level, settings.value.coolRenderMode)
+                            _renderMessage.value = "Cooling down (${coolMs / 1000}s • ${afterSnap.summary})..."
+                            System.gc()
+                            kotlinx.coroutines.delay(coolMs)
                         }
                     }
                     _renderingClipId.value = null
@@ -732,12 +770,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 for ((idx, clip) in pending.withIndex()) {
                     if (pipelineStopped) break
+                    val (safeToRender, snap) = ThermalGuard.waitForSafeRenderWindow(
+                        context = appCtx,
+                        enabled = settings.value.thermalGuardEnabled,
+                        coolModeEnabled = settings.value.coolRenderMode,
+                        isStopped = { pipelineStopped },
+                        onSnapshot = { _thermalSnapshot.value = it },
+                        onWaitingMessage = { msg ->
+                            _renderMessage.value = msg
+                            com.example.core.media.PipelineForegroundService.update(
+                                appCtx,
+                                "ClipMint • Thermal Guard",
+                                msg,
+                                ((idx.toDouble() / pending.size) * 100).toInt()
+                            )
+                        }
+                    )
+                    if (!safeToRender) {
+                        lastErr = "Paused safely by Thermal Guard (${snap.summary}). Tap 'Render pending' when your phone cools down."
+                        _renderMessage.value = lastErr
+                        break
+                    }
                     _renderingClipId.value = clip.id
-                    _renderMessage.value = "Rendering pending ${idx + 1}/${pending.size}: ${clip.title}"
+                    _renderMessage.value = "Rendering pending ${idx + 1}/${pending.size}: ${clip.title} (${snap.tempLabel})"
                     com.example.core.media.PipelineForegroundService.update(
                         appCtx,
                         "ClipMint • Rendering (${idx + 1}/${pending.size})",
-                        clip.title,
+                        "${clip.title} • ${snap.level.label}",
                         ((idx.toDouble() / pending.size) * 100).toInt()
                     )
                     val runDir = Phase2PipelineRunner.getRunDir(appCtx, clip.runId)
@@ -780,7 +839,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
                             encoderMode = settings.value.videoEncoder,
                             editOptions = opts,
-                            languageCode = opts.languageCode
+                            languageCode = opts.languageCode,
+                            coolRenderMode = settings.value.coolRenderMode,
+                            thermalGuardEnabled = settings.value.thermalGuardEnabled
                         ),
                         selfTest = selfTestReport.value
                     ) { pct, msg ->
@@ -801,8 +862,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }.onFailure { err ->
                         lastErr = "Clip #${clip.rank}: ${err.message}"
                     }
+                    val afterSnap = ThermalGuard.readSnapshot(appCtx)
+                    _thermalSnapshot.value = afterSnap
                     if (idx < pending.lastIndex) {
-                        kotlinx.coroutines.delay(300L)
+                        val coolMs = ThermalGuard.recommendedCooldownMs(afterSnap.level, settings.value.coolRenderMode)
+                        _renderMessage.value = "Cooling down (${coolMs / 1000}s • ${afterSnap.summary})..."
+                        System.gc()
+                        kotlinx.coroutines.delay(coolMs)
                     }
                 }
                 val msg = if (lastErr != null) {
@@ -1253,7 +1319,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
                         encoderMode = settings.value.videoEncoder,
                         editOptions = opts,
-                        languageCode = opts.languageCode
+                        languageCode = opts.languageCode,
+                        coolRenderMode = settings.value.coolRenderMode,
+                        thermalGuardEnabled = settings.value.thermalGuardEnabled
                     ),
                     selfTest = selfTestReport.value
                 ) { pct, msg ->
@@ -1539,6 +1607,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setTranscriptionEngine(engine: TranscriptionEngine) {
         viewModelScope.launch { settingsRepo.saveTranscriptionEngine(engine) }
+    }
+
+    fun setThermalGuardEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveThermalGuard(enabled)
+            refreshThermalSnapshot()
+        }
+    }
+
+    fun setCoolRenderMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveCoolRenderMode(enabled)
+            refreshThermalSnapshot()
+        }
     }
 
     fun setChunkConfig(minutes: Int, overlapSeconds: Int) {

@@ -38,6 +38,8 @@ class SettingsRepository(private val context: Context) {
         val DAILY_API_CAP = intPreferencesKey("daily_api_cap")
         val LAST_YTDLP_CHECK = longPreferencesKey("last_ytdlp_check")
         val ACTIVE_PROFILE_ID = longPreferencesKey("active_profile_id")
+        val THERMAL_GUARD_ENABLED = booleanPreferencesKey("thermal_guard_enabled")
+        val COOL_RENDER_MODE = booleanPreferencesKey("cool_render_mode")
 
         // Encrypted API keys
         val ENC_SPARE_GEMINI = stringPreferencesKey("enc_spare_gemini")
@@ -93,7 +95,9 @@ class SettingsRepository(private val context: Context) {
             appLanguage = AppLanguage.fromTag(prefs[Keys.APP_LANGUAGE]),
             dailyApiCap = prefs[Keys.DAILY_API_CAP] ?: 0,
             lastYtDlpUpdateCheckMillis = prefs[Keys.LAST_YTDLP_CHECK] ?: 0L,
-            activeProfileId = prefs[Keys.ACTIVE_PROFILE_ID] ?: 1L
+            activeProfileId = prefs[Keys.ACTIVE_PROFILE_ID] ?: 1L,
+            thermalGuardEnabled = prefs[Keys.THERMAL_GUARD_ENABLED] ?: true,
+            coolRenderMode = prefs[Keys.COOL_RENDER_MODE] ?: true
         )
     }
 
@@ -235,6 +239,18 @@ class SettingsRepository(private val context: Context) {
     suspend fun saveDailyApiCap(cap: Int) {
         context.clipMintDataStore.edit { prefs ->
             prefs[Keys.DAILY_API_CAP] = cap.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun saveThermalGuard(enabled: Boolean) {
+        context.clipMintDataStore.edit { prefs ->
+            prefs[Keys.THERMAL_GUARD_ENABLED] = enabled
+        }
+    }
+
+    suspend fun saveCoolRenderMode(enabled: Boolean) {
+        context.clipMintDataStore.edit { prefs ->
+            prefs[Keys.COOL_RENDER_MODE] = enabled
         }
     }
 

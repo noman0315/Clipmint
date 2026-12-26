@@ -69,6 +69,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.render.BatchZipExporter
 import com.example.core.render.BatchZipResult
+import com.example.core.render.ThermalLevel
+import com.example.core.render.ThermalSnapshot
 import com.example.data.local.ClipEntity
 import com.example.data.local.ClipRunEntity
 import com.example.ui.theme.AccentRed
@@ -78,6 +80,7 @@ import com.example.ui.theme.ClipMintInputShape
 import com.example.ui.theme.ClipMintPillChip
 import com.example.ui.theme.StatusErr
 import com.example.ui.theme.StatusOk
+import com.example.ui.theme.StatusWarn
 import com.example.ui.theme.clipMintCardBorder
 import com.example.ui.theme.clipMintCardColors
 import java.io.File
@@ -142,7 +145,8 @@ fun ClipsScreen(
     onDownloadAllZip: (List<ClipEntity>) -> Unit = {},
     onSaveZipToUri: (File, Uri) -> Unit = { _, _ -> },
     runs: List<ClipRunEntity> = emptyList(),
-    onDeleteRun: (Long) -> Unit = {}
+    onDeleteRun: (Long) -> Unit = {},
+    thermalSnapshot: ThermalSnapshot = ThermalSnapshot()
 ) {
     val context = LocalContext.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -473,6 +477,36 @@ fun ClipsScreen(
                         Text(
                             if (renderingClipId != null) "Rendering pending clips..."
                             else "Render pending ($pendingCount)"
+                        )
+                    }
+                }
+
+                if (pendingCount > 0 || renderingClipId != null || !renderMessage.isNullOrBlank()) {
+                    val thermalColor = when (thermalSnapshot.level) {
+                        ThermalLevel.COOL -> StatusOk
+                        ThermalLevel.WARM -> StatusWarn
+                        ThermalLevel.HOT, ThermalLevel.CRITICAL -> StatusErr
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    ) {
+                        if (!renderMessage.isNullOrBlank()) {
+                            Text(
+                                text = renderMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (renderMessage.contains("pause", ignoreCase = true) ||
+                                    renderMessage.contains("fail", ignoreCase = true) ||
+                                    renderMessage.contains("hot", ignoreCase = true)
+                                ) StatusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("clips_render_message")
+                            )
+                        }
+                        Text(
+                            text = "Thermal Guard: ${thermalSnapshot.summary}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = thermalColor,
+                            modifier = Modifier.testTag("clips_thermal_status")
                         )
                     }
                 }

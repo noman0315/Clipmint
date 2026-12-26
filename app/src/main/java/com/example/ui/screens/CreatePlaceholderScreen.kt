@@ -128,7 +128,7 @@ fun CreatePlaceholderScreen(
                         !selfTestReport.completed -> "Not run yet"
                         else -> selfTestReport.recommendedRenderer
                     },
-                    isOk = selfTestReport.completed && selfTestReport.ytDlpInitialized && selfTestReport.ffmpegFound,
+                    isOk = selfTestReport.completed && selfTestReport.ffmpegFound,
                     onClick = onOpenSelfTest
                 )
             }

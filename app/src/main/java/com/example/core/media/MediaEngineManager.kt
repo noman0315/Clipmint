@@ -3,7 +3,6 @@ package com.example.core.media
 import android.content.Context
 import com.example.data.model.SelfTestReport
 import com.yausername.ffmpeg.FFmpeg
-import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -45,22 +44,15 @@ object MediaEngineManager {
         withContext(Dispatchers.IO) {
             if (initialized) return@withContext true to null
             val appCtx = context.applicationContext
-            var ytErr: String? = null
             var ffErr: String? = null
-            try {
-                YoutubeDL.getInstance().init(appCtx)
-            } catch (e: Exception) {
-                ytErr = "yt-dlp init: ${e.message}"
-            }
             try {
                 FFmpeg.getInstance().init(appCtx)
             } catch (e: Exception) {
                 ffErr = "FFmpeg init: ${e.message}"
             }
-            val ok = ytErr == null && ffErr == null
+            val ok = ffErr == null
             if (ok) initialized = true
-            val combinedErr = listOfNotNull(ytErr, ffErr).joinToString(" | ").ifBlank { null }
-            ok to combinedErr
+            ok to ffErr
         }
 
     fun getFfmpegCandidates(context: Context): List<File> {
@@ -122,18 +114,10 @@ object MediaEngineManager {
         val logBuilder = StringBuilder()
         val appCtx = context.applicationContext
 
-        val (initOk, initErr) = ensureInitialized(appCtx)
-        var ytDlpVersion = ""
-        if (initOk || initErr?.contains("yt-dlp init") != true) {
-            ytDlpVersion = try {
-                YoutubeDL.getInstance().version(appCtx).orEmpty()
-            } catch (e: Exception) {
-                logBuilder.appendLine("yt-dlp version check failed: ${e.message}")
-                ""
-            }
-        }
-        val ytOk = ytDlpVersion.isNotBlank() || initOk
-        logBuilder.appendLine("yt-dlp ok=$ytOk version=${ytDlpVersion.ifBlank { "unknown" }}")
+        val (_, initErr) = ensureInitialized(appCtx)
+        val ytDlpVersion = "Removed (local video mode)"
+        val ytOk = false
+        logBuilder.appendLine("yt-dlp removed to reduce app size; local video + bundled FFmpeg active.")
         if (initErr != null) logBuilder.appendLine("Init note: $initErr")
 
         val nativeDir = File(appCtx.applicationInfo.nativeLibraryDir)
@@ -357,32 +341,8 @@ object MediaEngineManager {
         }
     }
 
-    suspend fun updateYtDlp(context: Context): YtDlpUpdateResult = withContext(Dispatchers.IO) {
-        val (initOk, initErr) = ensureInitialized(context)
-        if (!initOk && initErr?.contains("yt-dlp init") == true) {
-            return@withContext YtDlpUpdateResult.Failed(initErr)
-        }
-        try {
-            val status = YoutubeDL.getInstance()
-                .updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.STABLE)
-            val newVersion = try {
-                YoutubeDL.getInstance().version(context.applicationContext).orEmpty()
-            } catch (_: Exception) {
-                ""
-            }
-            when (status) {
-                YoutubeDL.UpdateStatus.DONE -> YtDlpUpdateResult.Updated(
-                    "Downloader updated${if (newVersion.isNotBlank()) " to $newVersion" else ""}."
-                )
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> YtDlpUpdateResult.AlreadyLatest(
-                    "Already up to date${if (newVersion.isNotBlank()) " ($newVersion)" else ""}."
-                )
-                else -> YtDlpUpdateResult.AlreadyLatest("Update check completed.")
-            }
-        } catch (e: Exception) {
-            YtDlpUpdateResult.Failed("Update failed: ${e.message?.take(140) ?: "unknown error"}")
-        }
-    }
+    suspend fun updateYtDlp(context: Context): YtDlpUpdateResult =
+        YtDlpUpdateResult.AlreadyLatest("yt-dlp is removed in this lightweight local-video build.")
 
     suspend fun runFfmpeg(
         context: Context,

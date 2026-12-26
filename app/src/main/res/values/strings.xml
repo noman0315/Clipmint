@@ -18,7 +18,7 @@
     <string name="settings_privacy_note">Nothing is uploaded except: audio to your chosen transcription service, transcript and sampled frames to your chosen AI provider, and videos only when you press Upload.</string>
     <string name="settings_about">About ClipMint</string>
     <string name="settings_about_version">Version %1$s</string>
-    <string name="settings_about_mit">Based on ClipMint (MIT) by Parth Bhadana (github.com/kleZ799/clipmint). Uses youtubedl-android (GPL-3.0) and bundled FFmpeg.</string>
+    <string name="settings_about_mit">Based on ClipMint (MIT) by Parth Bhadana (github.com/kleZ799/clipmint). Lightweight local-video build using bundled FFmpeg.</string>
 
     <string name="create_phase1_title">Create workspace ready</string>
     <string name="create_phase1_body">Source picking, downloading, and transcription are ready to go.</string>

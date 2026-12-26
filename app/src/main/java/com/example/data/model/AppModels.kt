@@ -197,7 +197,9 @@ data class AppSettings(
     val appLanguage: AppLanguage = AppLanguage.ENGLISH,
     val dailyApiCap: Int = 0,
     val lastYtDlpUpdateCheckMillis: Long = 0L,
-    val activeProfileId: Long = 1L
+    val activeProfileId: Long = 1L,
+    val thermalGuardEnabled: Boolean = true,
+    val coolRenderMode: Boolean = true
 ) {
     fun hasKeyFor(provider: AiProvider): Boolean = !apiKeys[provider].isNullOrBlank()
 

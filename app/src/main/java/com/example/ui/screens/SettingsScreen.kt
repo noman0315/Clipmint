@@ -77,9 +77,12 @@ import com.example.data.model.KeyTestResult
 import com.example.data.model.SelfTestReport
 import com.example.data.model.ThemeMode
 import com.example.data.model.TranscriptionEngine
+import com.example.core.render.ThermalLevel
+import com.example.core.render.ThermalSnapshot
 import com.example.data.model.VideoEncoderMode
 import com.example.ui.theme.StatusErr
 import com.example.ui.theme.StatusOk
+import com.example.ui.theme.StatusWarn
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -90,6 +93,7 @@ fun SettingsScreen(
     keyTestResults: Map<AiProvider, KeyTestResult>,
     ytDlpUpdating: Boolean,
     ytDlpUpdateStatus: String?,
+    thermalSnapshot: ThermalSnapshot = ThermalSnapshot(),
     onSetPrimaryProvider: (AiProvider) -> Unit,
     onSaveApiKey: (AiProvider, String) -> Unit,
     onSaveSpareGeminiKeys: (String) -> Unit,
@@ -100,6 +104,8 @@ fun SettingsScreen(
     onSetTranscriptionEngine: (TranscriptionEngine) -> Unit,
     onSetChunkConfig: (Int, Int) -> Unit,
     onSetVideoEncoder: (VideoEncoderMode) -> Unit,
+    onSetThermalGuard: (Boolean) -> Unit = {},
+    onSetCoolRenderMode: (Boolean) -> Unit = {},
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
     onSetDailyApiCap: (Int) -> Unit,
@@ -193,7 +199,7 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = if (selfTestReport.completed) selfTestReport.recommendedRenderer
-                                else "Tap to check FFmpeg, libass & yt-dlp",
+                                else "Tap to check bundled FFmpeg & libass (local video mode)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -202,31 +208,6 @@ fun SettingsScreen(
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = "Open self-test screen"
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onUpdateYtDlp,
-                    enabled = !ytDlpUpdating,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("settings_update_ytdlp_button")
-                ) {
-                    if (ytDlpUpdating) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.settings_update_ytdlp))
-                }
-
-                ytDlpUpdateStatus?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -551,6 +532,58 @@ fun SettingsScreen(
                             label = { Text(mode.label) }
                         )
                     }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Text("Thermal guard & low-CPU render", style = MaterialTheme.typography.titleSmall)
+                val thermalColor = when (thermalSnapshot.level) {
+                    ThermalLevel.COOL -> StatusOk
+                    ThermalLevel.WARM -> StatusWarn
+                    ThermalLevel.HOT, ThermalLevel.CRITICAL -> StatusErr
+                }
+                Text(
+                    text = "Device status: ${thermalSnapshot.summary}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = thermalColor
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Thermal guard", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Monitors temperature & RAM, pauses between clips to cool down and prevent sudden app close.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = settings.thermalGuardEnabled,
+                        onCheckedChange = onSetThermalGuard,
+                        modifier = Modifier.testTag("settings_thermal_guard_switch")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Cool render mode (low CPU & RAM)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Caps FFmpeg to 2 cores max (1 filter thread), lowers x264 memory buffers, and uses safe 720p when hot or low on RAM.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = settings.coolRenderMode,
+                        onCheckedChange = onSetCoolRenderMode,
+                        modifier = Modifier.testTag("settings_cool_render_switch")
+                    )
                 }
             }
         }

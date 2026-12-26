@@ -98,7 +98,8 @@ object FaceLayoutAnalyzer {
         endSeconds: Double,
         requestedMode: String = "auto",
         outputAspectRatio: String = "9:16",
-        hasCustomWebcamBox: Boolean = false
+        hasCustomWebcamBox: Boolean = false,
+        maxSamples: Int = 6
     ): FaceLayoutPlan = withContext(Dispatchers.IO) {
         if (requestedMode == "center") {
             return@withContext FaceLayoutPlan("center")
@@ -123,7 +124,7 @@ object FaceLayoutAnalyzer {
                     .setMinFaceSize(0.05f)
                     .build()
             )
-            val sampleCount = 6
+            val sampleCount = maxSamples.coerceIn(2, 6)
             val span = (endSeconds - startSeconds).coerceAtLeast(1.0)
             val centersX = mutableListOf<Float>()
             val centersY = mutableListOf<Float>()

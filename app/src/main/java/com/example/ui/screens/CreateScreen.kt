@@ -31,18 +31,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Cookie
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -88,10 +85,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.core.media.SourceDownloader
 import com.example.core.media.SrtParser
 import com.example.core.ranking.PromptParser
 import com.example.core.render.MediaLibraryManager
+import com.example.core.render.ThermalLevel
+import com.example.core.render.ThermalSnapshot
 import com.example.data.local.ClipRunEntity
 import com.example.data.local.CreateEditDefaults
 import com.example.data.local.EditDefaultsStore
@@ -137,7 +135,6 @@ fun CreateScreen(
     onStopRun: () -> Unit,
     onClearPipelineCard: () -> Unit,
     onSaveApiKey: (AiProvider, String) -> Unit,
-    onOpenYouTubeSignIn: () -> Unit,
     onOpenSelfTest: () -> Unit,
     onOpenSettings: () -> Unit,
     parsedPromptReply: String,
@@ -145,6 +142,7 @@ fun CreateScreen(
     rankingStatus: String?,
     isRendering: Boolean = false,
     renderMessage: String? = null,
+    thermalSnapshot: ThermalSnapshot = ThermalSnapshot(),
     onParsePrompt: (String) -> Unit,
     onSavePrompt: (String) -> Unit,
     onRankTranscript: (String, String?) -> Unit,
@@ -171,16 +169,12 @@ fun CreateScreen(
         customSrtUri: String?
     ) -> Unit = { _, _, _, _, _, _, _ -> }
 ) {
-    var urlInput by rememberSaveable { mutableStateOf("") }
     var selectedLocalUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var selectedLocalName by rememberSaveable { mutableStateOf<String?>(null) }
     var quality by rememberSaveable { mutableStateOf(VideoQuality.P1080) }
     var language by rememberSaveable { mutableStateOf(SpokenLanguage.EN) }
     var langMenuExpanded by remember { mutableStateOf(false) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
-    var showMeteredDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingMeteredAction by rememberSaveable { mutableStateOf("generate") }
-    var cookiesStatusMsg by rememberSaveable { mutableStateOf<String?>(null) }
     var replacementKey by rememberSaveable { mutableStateOf("") }
     var promptText by rememberSaveable { mutableStateOf("") }
     var captionsOnly by rememberSaveable { mutableStateOf(false) }
@@ -266,9 +260,6 @@ fun CreateScreen(
 
     LaunchedEffect(sharedUrl) {
         if (!sharedUrl.isNullOrBlank()) {
-            urlInput = sharedUrl
-            selectedLocalUri = null
-            selectedLocalName = null
             onConsumeSharedUrl()
         }
     }
@@ -287,7 +278,6 @@ fun CreateScreen(
             selectedLocalUri = uri
             selectedLocalName = SrtParser.getDisplayName(localCtx, uri)
                 .ifBlank { uri.lastPathSegment ?: uri.toString() }
-            urlInput = ""
             onClearChannelVideos()
         }
     }
@@ -301,16 +291,7 @@ fun CreateScreen(
         }
     }
 
-    val cookiesPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onImportCookies(uri) { msg -> cookiesStatusMsg = msg }
-        }
-    }
-
-    val isChannelInput = remember(urlInput) { SourceDownloader.isChannelUrl(urlInput) }
-    val canStart = (selectedLocalUri != null || (SourceDownloader.looksLikeUrl(urlInput) && !isChannelInput)) && !pipeline.isActive && !isRendering
+    val canStart = selectedLocalUri != null && !pipeline.isActive && !isRendering
 
     Box(
         modifier = Modifier
@@ -476,22 +457,6 @@ fun CreateScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = StatusErr
                         )
-                    }
-
-                    if (pipeline.needsYouTubeSignIn) {
-                        Button(
-                            onClick = onOpenYouTubeSignIn,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("error_youtube_signin_button")
-                        ) {
-                            Icon(Icons.Filled.Cookie, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Sign in to YouTube (save cookies)")
-                        }
                     }
 
                     if (pipeline.needsNewKeyForProvider != null) {
@@ -670,82 +635,11 @@ fun CreateScreen(
             ) {
                 NumberedSectionHeader(number = 1, title = "Source")
 
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = {
-                        urlInput = it
-                        if (it.isNotBlank()) {
-                            selectedLocalUri = null
-                            selectedLocalName = null
-                        }
-                    },
-                    label = { Text("YouTube video or channel link") },
-                    placeholder = { Text("https://youtube.com/watch?v=... or /@channel") },
-                    leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
-                    singleLine = true,
-                    shape = ClipMintInputShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("create_url_input")
+                Text(
+                    text = "Lightweight build: local video mode (yt-dlp removed to reduce app size).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                if (isChannelInput) {
-                    Button(
-                        onClick = { onFetchChannelVideos(urlInput) },
-                        enabled = !channelLoading,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    ) {
-                        if (channelLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text(if (channelLoading) "Loading channel..." else "Load recent videos")
-                    }
-                }
-
-                channelError?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = StatusErr)
-                }
-
-                if (channelVideos.isNotEmpty()) {
-                    Text("Pick a video from channel:", style = MaterialTheme.typography.labelMedium)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        channelVideos.take(10).forEach { vid ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable {
-                                        urlInput = vid.url
-                                        onClearChannelVideos()
-                                    }
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Filled.PlayArrow, null, tint = AccentRed)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = vid.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    vid.durationSeconds?.let { sec ->
-                                        Text(
-                                            text = "${sec / 60}:${String.format("%02d", sec % 60)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
 
                 // Local video button
                 OutlinedButton(
@@ -888,50 +782,6 @@ fun CreateScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-                // Cookies & Sign-in below
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { cookiesPicker.launch(arrayOf("text/plain", "*/*")) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = clipMintCardBorder(),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("create_import_cookies_button")
-                    ) {
-                        Icon(
-                            Icons.Filled.Cookie,
-                            contentDescription = null,
-                            tint = if (cookiesImported) StatusOk else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (cookiesImported) "Cookies ✓" else "cookies.txt")
-                    }
-                    TextButton(
-                        onClick = onOpenYouTubeSignIn,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("create_youtube_signin_button")
-                    ) {
-                        Text(
-                            text = if (cookiesImported) "Update sign-in" else "Sign in to YouTube",
-                            color = MaterialTheme.colorScheme.tertiary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                cookiesStatusMsg?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = StatusOk)
                 }
             }
         }
@@ -1606,64 +1456,6 @@ fun CreateScreen(
             resolvedLogoPath = resolvedLogoPath
         ).copy(languageCode = language.code)
 
-        if (showMeteredDialog) {
-            AlertDialog(
-                onDismissRequest = { showMeteredDialog = false },
-                containerColor = MaterialTheme.colorScheme.surface,
-                title = { Text("Mobile data warning") },
-                text = {
-                    Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        Text("You are on a metered connection. Downloading a long video may use significant mobile data. Continue?")
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            showMeteredDialog = false
-                            when (pendingMeteredAction) {
-                                "captions_only" -> onBurnCaptionsOnly(
-                                    urlInput.trim(),
-                                    false,
-                                    quality,
-                                    language,
-                                    effectiveAspectRatio,
-                                    currentDefaultLook,
-                                    selectedSrtUri?.toString()
-                                )
-                                "start" -> onStartRun(
-                                    urlInput.trim(),
-                                    false,
-                                    quality,
-                                    language,
-                                    selectedSrtUri?.toString()
-                                )
-                                else -> onGenerateShorts(
-                                    urlInput.trim(),
-                                    false,
-                                    quality,
-                                    language,
-                                    promptText,
-                                    selectedKind,
-                                    effectiveAspectRatio,
-                                    effectiveClipCount,
-                                    currentDefaultLook,
-                                    selectedSrtUri?.toString()
-                                )
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed, contentColor = Color.White),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) { Text("Download anyway") }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = { showMeteredDialog = false },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) { Text("Cancel") }
-                }
-            )
-        }
-
         // LIVE PREVIEW CARD
         CreatePreviewCard(
             effectiveAspectRatio = effectiveAspectRatio,
@@ -1742,52 +1534,21 @@ fun CreateScreen(
                 // Main red button
                 Button(
                     onClick = {
-                        val local = selectedLocalUri
+                        val local = selectedLocalUri ?: return@Button
                         if (captionsOnly) {
-                            if (local != null) {
-                                onBurnCaptionsOnly(
-                                    local.toString(),
-                                    true,
-                                    quality,
-                                    language,
-                                    effectiveAspectRatio,
-                                    currentDefaultLook,
-                                    selectedSrtUri?.toString()
-                                )
-                            } else if (onIsMeteredNetwork()) {
-                                pendingMeteredAction = "captions_only"
-                                showMeteredDialog = true
-                            } else {
-                                onBurnCaptionsOnly(
-                                    urlInput.trim(),
-                                    false,
-                                    quality,
-                                    language,
-                                    effectiveAspectRatio,
-                                    currentDefaultLook,
-                                    selectedSrtUri?.toString()
-                                )
-                            }
-                        } else if (local != null) {
-                            onGenerateShorts(
+                            onBurnCaptionsOnly(
                                 local.toString(),
                                 true,
                                 quality,
                                 language,
-                                promptText,
-                                selectedKind,
                                 effectiveAspectRatio,
-                                effectiveClipCount,
                                 currentDefaultLook,
                                 selectedSrtUri?.toString()
                             )
-                        } else if (onIsMeteredNetwork()) {
-                            pendingMeteredAction = "generate"
-                            showMeteredDialog = true
                         } else {
                             onGenerateShorts(
-                                urlInput.trim(),
-                                false,
+                                local.toString(),
+                                true,
                                 quality,
                                 language,
                                 promptText,
@@ -1844,15 +1605,8 @@ fun CreateScreen(
                 // Secondary step-by-step button
                 OutlinedButton(
                     onClick = {
-                        val local = selectedLocalUri
-                        if (local != null) {
-                            onStartRun(local.toString(), true, quality, language, selectedSrtUri?.toString())
-                        } else if (onIsMeteredNetwork()) {
-                            pendingMeteredAction = "start"
-                            showMeteredDialog = true
-                        } else {
-                            onStartRun(urlInput.trim(), false, quality, language, selectedSrtUri?.toString())
-                        }
+                        val local = selectedLocalUri ?: return@OutlinedButton
+                        onStartRun(local.toString(), true, quality, language, selectedSrtUri?.toString())
                     },
                     enabled = canStart,
                     border = clipMintCardBorder(),
@@ -1867,7 +1621,7 @@ fun CreateScreen(
                         text = when {
                             pipeline.isActive -> "Processing..."
                             selectedSrtUri != null -> "Import video & .SRT only"
-                            else -> "Fetch & Transcribe only"
+                            else -> "Import & Transcribe only"
                         },
                         style = MaterialTheme.typography.labelLarge
                     )
@@ -1960,6 +1714,17 @@ fun CreateScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    val thermalColor = when (thermalSnapshot.level) {
+                        ThermalLevel.COOL -> StatusOk
+                        ThermalLevel.WARM -> StatusWarn
+                        ThermalLevel.HOT, ThermalLevel.CRITICAL -> StatusErr
+                    }
+                    Text(
+                        text = "Thermal Guard: ${thermalSnapshot.summary}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = thermalColor,
+                        modifier = Modifier.testTag("create_thermal_status")
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)

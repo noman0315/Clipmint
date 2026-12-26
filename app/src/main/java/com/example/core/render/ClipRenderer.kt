@@ -42,7 +42,9 @@ data class RenderRequest(
     val layoutMode: String = "auto",
     val encoderMode: VideoEncoderMode = VideoEncoderMode.AUTO,
     val editOptions: ClipEditOptions = ClipEditOptions(),
-    val languageCode: String = ""
+    val languageCode: String = "",
+    val coolRenderMode: Boolean = true,
+    val thermalGuardEnabled: Boolean = true
 )
 
 data class RenderOutcome(
@@ -102,7 +104,19 @@ object ClipRenderer {
             val effPreset = opts.captionPreset.ifBlank { request.captionPreset }
             val effSize = opts.captionSize.ifBlank { request.captionSize }
             val effLayout = opts.layoutMode.ifBlank { request.layoutMode }
-            val (outW, outH) = outputDimensions(effAspect, request.target720p)
+            val thermalSnap = ThermalGuard.readSnapshot(context)
+            val renderThreads = ThermalGuard.recommendRenderThreads(
+                level = if (request.thermalGuardEnabled) thermalSnap.level else ThermalLevel.COOL,
+                coolModeEnabled = request.coolRenderMode
+            )
+            val auto720p = ThermalGuard.shouldForce720p(
+                requested720p = request.target720p,
+                level = if (request.thermalGuardEnabled) thermalSnap.level else ThermalLevel.COOL,
+                availableRamMb = thermalSnap.availableRamMb,
+                totalRamMb = thermalSnap.totalRamMb,
+                coolModeEnabled = request.coolRenderMode
+            )
+            val (outW, outH) = outputDimensions(effAspect, auto720p)
 
             // Preserve ML Kit's detected webcam face box / facetrack center unless the user moved/resized it
             val hasCustomWebcamBox =
@@ -112,14 +126,15 @@ object ClipRenderer {
                     kotlin.math.abs(opts.webcamBoxHeight - 0.28f) > 0.01f
             val hasCustomCropX = kotlin.math.abs(opts.frameCropX - 0.5f) > 0.01f
 
-            onProgress(5, "Analyzing framing with ML Kit...")
+            onProgress(5, "Analyzing framing (${renderThreads} core(s) cap)...")
             val baseLayout = FaceLayoutAnalyzer.analyzeClipLayout(
                 sourceFile = request.sourceVideo,
                 startSeconds = effStart,
                 endSeconds = effEnd,
                 requestedMode = effLayout,
                 outputAspectRatio = effAspect,
-                hasCustomWebcamBox = hasCustomWebcamBox
+                hasCustomWebcamBox = hasCustomWebcamBox,
+                maxSamples = if (request.coolRenderMode) 4 else 6
             )
 
             val layoutPlan = when {
@@ -339,10 +354,11 @@ object ClipRenderer {
                         bigMomentStartSec = bigMomentStartSec,
                         keptSegments = keptSegments,
                         punchInWindows = punchInWindows,
-                        sfxCues = sfxCues
+                        sfxCues = sfxCues,
+                        renderThreads = renderThreads
                     )
-                    val renderTimeoutSec = maxOf(180L, (effectiveDuration * 3.5).toLong()).coerceAtMost(900L)
-                    onProgress(15, "Rendering with edits (${appliedExtras.joinToString(", ")})...")
+                    val renderTimeoutSec = maxOf(240L, (effectiveDuration * 5.0).toLong()).coerceAtMost(900L)
+                    onProgress(15, "Rendering (${renderThreads} core cap • ${appliedExtras.joinToString(", ")})...")
                     val enhRes = MediaEngineManager.runFfmpeg(
                         context = context,
                         args = enhancedArgs,
@@ -385,10 +401,11 @@ object ClipRenderer {
                     fontsDir = fontsDir,
                     encoder = encoder,
                     stripAudio = opts.removeAudio,
-                    voiceBoostFilter = voiceBoostFilter
+                    voiceBoostFilter = voiceBoostFilter,
+                    renderThreads = renderThreads
                 )
-                val coreTimeoutSec = maxOf(180L, (rawDuration * 3.5).toLong()).coerceAtMost(900L)
-                onProgress(15, "Rendering clip ($effAspect, ${layoutPlan.layoutMode}, $encoder)...")
+                val coreTimeoutSec = maxOf(240L, (rawDuration * 5.0).toLong()).coerceAtMost(900L)
+                onProgress(15, "Rendering clip ($effAspect, ${layoutPlan.layoutMode}, $encoder, ${renderThreads} core cap)...")
                 val res = MediaEngineManager.runFfmpeg(
                     context = context,
                     args = coreArgs,
@@ -437,7 +454,8 @@ object ClipRenderer {
                         layoutPlan = plainLayout,
                         assFile = null,
                         fontsDir = fontsDir,
-                        encoder = encoder
+                        encoder = encoder,
+                        renderThreads = renderThreads
                     )
                     val plainRes = MediaEngineManager.runFfmpeg(
                         context = context,
@@ -510,7 +528,8 @@ object ClipRenderer {
         bigMomentStartSec: Double,
         keptSegments: List<TimeWindow>,
         punchInWindows: List<TimeWindow>,
-        sfxCues: List<SfxCue>
+        sfxCues: List<SfxCue>,
+        renderThreads: Int = 2
     ): List<String> {
         val inputs = mutableListOf<String>()
         val filters = mutableListOf<String>()
@@ -709,7 +728,8 @@ object ClipRenderer {
         }
 
         return buildList {
-            addAll(listOf("-y", "-threads", "2"))
+            add("-y")
+            addAll(ThermalGuard.buildThreadArgs(renderThreads))
             addAll(inputs)
             addAll(listOf("-filter_complex", filters.joinToString(";")))
             addAll(listOf("-map", "[$vLabel]"))
@@ -719,11 +739,7 @@ object ClipRenderer {
                 add("-an")
             }
             addAll(listOf("-c:v", encoder))
-            if (encoder == "libx264") {
-                addAll(listOf("-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"))
-            } else if (encoder == "mpeg4") {
-                addAll(listOf("-q:v", "5", "-pix_fmt", "yuv420p"))
-            }
+            addAll(ThermalGuard.buildEncoderSafetyArgs(encoder, renderThreads))
             addAll(listOf("-movflags", "+faststart"))
             add(outFile.absolutePath)
         }
@@ -741,7 +757,8 @@ object ClipRenderer {
         fontsDir: File,
         encoder: String,
         stripAudio: Boolean = false,
-        voiceBoostFilter: String? = null
+        voiceBoostFilter: String? = null,
+        renderThreads: Int = 2
     ): List<String> {
         val vfChain = mutableListOf<String>()
 
@@ -759,15 +776,13 @@ object ClipRenderer {
                     "[cam][game]vstack=inputs=2$subSuffix[vout]"
 
             return buildList {
-                addAll(listOf("-y", "-threads", "2", "-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
+                add("-y")
+                addAll(ThermalGuard.buildThreadArgs(renderThreads))
+                addAll(listOf("-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
                 addAll(listOf("-i", sourceFile.absolutePath))
                 addAll(listOf("-filter_complex", filterComplex, "-map", "[vout]", "-map", "0:a?"))
                 addAll(listOf("-c:v", encoder))
-                if (encoder == "libx264") {
-                    addAll(listOf("-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"))
-                } else if (encoder == "mpeg4") {
-                    addAll(listOf("-q:v", "5", "-pix_fmt", "yuv420p"))
-                }
+                addAll(ThermalGuard.buildEncoderSafetyArgs(encoder, renderThreads))
                 addAll(listOf("-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"))
                 add(outFile.absolutePath)
             }
@@ -781,15 +796,13 @@ object ClipRenderer {
         }
 
         return buildList {
-            addAll(listOf("-y", "-threads", "2", "-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
+            add("-y")
+            addAll(ThermalGuard.buildThreadArgs(renderThreads))
+            addAll(listOf("-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
             addAll(listOf("-i", sourceFile.absolutePath))
             addAll(listOf("-vf", vfChain.joinToString(",")))
             addAll(listOf("-c:v", encoder))
-            if (encoder == "libx264") {
-                addAll(listOf("-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"))
-            } else if (encoder == "mpeg4") {
-                addAll(listOf("-q:v", "5", "-pix_fmt", "yuv420p"))
-            }
+            addAll(ThermalGuard.buildEncoderSafetyArgs(encoder, renderThreads))
             if (stripAudio) {
                 add("-an")
             } else {
