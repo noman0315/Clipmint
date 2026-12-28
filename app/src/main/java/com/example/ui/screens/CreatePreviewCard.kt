@@ -243,6 +243,7 @@ fun CreatePreviewCard(
         parts.add(
             when {
                 isSplitScreen -> "Split screen"
+                editDefaults.layoutMode == "reframe" -> "Auto reframe"
                 editDefaults.layoutMode == "facetrack" -> "Face track"
                 editDefaults.layoutMode == "center" -> "Center crop"
                 else -> "Auto frame"
@@ -441,7 +442,7 @@ fun CreatePreviewCard(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (editDefaults.layoutMode == "facetrack") {
+                                    imageVector = if (editDefaults.layoutMode == "facetrack" || editDefaults.layoutMode == "reframe") {
                                         Icons.Filled.Face
                                     } else {
                                         Icons.Filled.CropFree
@@ -452,6 +453,7 @@ fun CreatePreviewCard(
                                 )
                                 Text(
                                     text = when (editDefaults.layoutMode) {
+                                        "reframe" -> "Auto reframe"
                                         "facetrack" -> "Face track"
                                         "center" -> "Center crop"
                                         else -> "Auto frame"

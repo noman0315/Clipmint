@@ -557,6 +557,7 @@ private fun FrameSheetBody(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(
             "auto" to "Auto",
+            "reframe" to "Auto reframe",
             "facetrack" to "Face-track",
             "stacked" to "Split screen",
             "center" to "Center"
@@ -569,12 +570,32 @@ private fun FrameSheetBody(
         }
     }
 
+    val isReframe = options.layoutMode == "reframe"
+    if (isReframe) {
+        val activeProfile = com.example.core.render.ReframeProfile.fromId(options.reframeProfile)
+        Text("Auto reframe style", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            com.example.core.render.ReframeProfile.entries.forEach { profile ->
+                ClipMintPillChip(
+                    selected = activeProfile == profile,
+                    onClick = { onOptionsChange(options.copy(reframeProfile = profile.id)) },
+                    label = { Text(profile.label) }
+                )
+            }
+        }
+        Text(
+            text = activeProfile.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
     val isStacked = options.layoutMode == "stacked"
     Text(
-        text = if (isStacked) {
-            "Drag the red webcam box to move it. Drag the bottom-right corner handle to resize it."
-        } else {
-            "Drag left or right on the picture to choose the horizontal framing."
+        text = when {
+            isStacked -> "Drag the red webcam box to move it. Drag the bottom-right corner handle to resize it."
+            isReframe -> "Auto reframe smoothly pans across 16:9 to follow a single person in 9:16. Re-render to apply."
+            else -> "Drag left or right on the picture to choose the horizontal framing."
         },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant

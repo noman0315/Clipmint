@@ -19,6 +19,7 @@ data class ClipEditOptions(
     val captionPlacement: Double = PLACEMENT_BOTTOM,
     val aspectRatio: String = "9:16",
     val layoutMode: String = "auto",
+    val reframeProfile: String = "irl", // "irl", "podcast", "stage_comedy"
     val frameCropX: Float = 0.5f,
     val webcamBoxLeft: Float = 0.68f,
     val webcamBoxTop: Float = 0.02f,
@@ -67,6 +68,7 @@ data class ClipEditOptions(
         obj.put("captionPlacement", captionPlacement)
         obj.put("aspectRatio", aspectRatio)
         obj.put("layoutMode", layoutMode)
+        obj.put("reframeProfile", reframeProfile)
         obj.put("frameCropX", frameCropX.toDouble())
         obj.put("webcamBoxLeft", webcamBoxLeft.toDouble())
         obj.put("webcamBoxTop", webcamBoxTop.toDouble())
@@ -141,6 +143,7 @@ data class ClipEditOptions(
                 captionPlacement = safeOptDouble("captionPlacement", PLACEMENT_BOTTOM).coerceIn(0.10, 0.90),
                 aspectRatio = obj.optString("aspectRatio", "9:16"),
                 layoutMode = obj.optString("layoutMode", "auto"),
+                reframeProfile = obj.optString("reframeProfile", "irl"),
                 frameCropX = safeOptDouble("frameCropX", 0.5).toFloat().coerceIn(0f, 1f),
                 webcamBoxLeft = safeOptDouble("webcamBoxLeft", 0.68).toFloat().coerceIn(0f, 0.88f),
                 webcamBoxTop = safeOptDouble("webcamBoxTop", 0.02).toFloat().coerceIn(0f, 0.88f),

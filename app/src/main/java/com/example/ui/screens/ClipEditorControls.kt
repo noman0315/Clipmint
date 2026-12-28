@@ -323,6 +323,7 @@ fun ClipEditorCard(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
                             "auto" to "Auto",
+                            "reframe" to "Auto reframe",
                             "facetrack" to "Face-track",
                             "stacked" to "Split screen",
                             "center" to "Center"
@@ -335,7 +336,24 @@ fun ClipEditorCard(
                         }
                     }
 
-                    if (options.layoutMode == "stacked") {
+                    if (options.layoutMode == "reframe") {
+                        val activeProfile = com.example.core.render.ReframeProfile.fromId(options.reframeProfile)
+                        Text("Auto reframe style", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            com.example.core.render.ReframeProfile.entries.forEach { profile ->
+                                ClipMintPillChip(
+                                    selected = activeProfile == profile,
+                                    onClick = { onOptionsChange(options.copy(reframeProfile = profile.id)) },
+                                    label = { Text(profile.label) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = activeProfile.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (options.layoutMode == "stacked") {
                         Text("Webcam box position (horizontal: ${(options.webcamBoxLeft * 100).toInt()}%)", style = MaterialTheme.typography.labelSmall)
                         Slider(
                             value = options.webcamBoxLeft,

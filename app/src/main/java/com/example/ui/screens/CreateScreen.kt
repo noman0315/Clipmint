@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.media.SrtParser
 import com.example.core.ranking.PromptParser
 import com.example.core.render.MediaLibraryManager
+import com.example.core.render.ReframeProfile
 import com.example.core.render.ThermalLevel
 import com.example.core.render.ThermalSnapshot
 import com.example.data.local.ClipRunEntity
@@ -946,9 +947,11 @@ fun CreateScreen(
                 ) {
                     listOf(
                         null to "Work it out",
+                        "irl" to "IRL",
+                        "podcast" to "Podcast or interview",
+                        "comedy" to "Stage comedy",
                         "stream" to "Stream or gaming",
                         "vlog" to "Vlog",
-                        "podcast" to "Podcast or interview",
                         "tutorial" to "Tutorial",
                         "sports" to "Sports or fights",
                         "other" to "Something else"
@@ -957,8 +960,17 @@ fun CreateScreen(
                             selected = selectedKind == id,
                             onClick = {
                                 selectedKind = id
-                                if (id == "stream") {
-                                    updateEdit(editDefaults.copy(layoutMode = "stacked"))
+                                when (id) {
+                                    "stream" -> updateEdit(editDefaults.copy(layoutMode = "stacked"))
+                                    "irl", "podcast", "comedy" -> {
+                                        val matched = ReframeProfile.fromContentKind(id)
+                                        updateEdit(
+                                            editDefaults.copy(
+                                                layoutMode = "reframe",
+                                                reframeProfile = matched.id
+                                            )
+                                        )
+                                    }
                                 }
                             },
                             label = { Text(label) },
@@ -1196,6 +1208,7 @@ fun CreateScreen(
                 ) {
                     listOf(
                         "auto" to "Auto",
+                        "reframe" to "Auto reframe",
                         "stacked" to "Split screen",
                         "facetrack" to "Face track",
                         "center" to "Center"
@@ -1208,16 +1221,43 @@ fun CreateScreen(
                         )
                     }
                 }
-                Text(
-                    text = when (selectedLayoutMode) {
-                        "stacked" -> "Checks for a creator face on the PC screen. If detected, face stays on top and only the remaining game/PC screen (excluding the cam) stays on bottom in 9:16; otherwise falls back to center."
-                        "auto" -> "Automatically uses split screen (face top, remaining screen excluding cam on bottom) when a creator/webcam face is detected."
-                        "facetrack" -> "Keeps the detected speaker face centered inside the frame."
-                        else -> "Center-crops the video cleanly to the chosen aspect ratio."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (selectedLayoutMode == "reframe") {
+                    val activeProfile = ReframeProfile.fromId(editDefaults.reframeProfile)
+                    Text(
+                        text = "Auto reframe style (single person)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ReframeProfile.entries.forEach { profile ->
+                            ClipMintPillChip(
+                                selected = activeProfile == profile,
+                                onClick = { updateEdit(editDefaults.copy(reframeProfile = profile.id)) },
+                                label = { Text(profile.label) },
+                                modifier = Modifier.testTag("create_reframe_${profile.id}")
+                            )
+                        }
+                    }
+                    Text(
+                        text = activeProfile.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = when (selectedLayoutMode) {
+                            "stacked" -> "Checks for a creator face on the PC screen. If detected, face stays on top and only the remaining game/PC screen (excluding the cam) stays on bottom in 9:16; otherwise falls back to center."
+                            "auto" -> "Automatically uses split screen (face top, remaining screen excluding cam on bottom) when a creator/webcam face is detected."
+                            "facetrack" -> "Keeps the detected speaker face centered inside the frame (static average crop)."
+                            else -> "Center-crops the video cleanly to the chosen aspect ratio."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 

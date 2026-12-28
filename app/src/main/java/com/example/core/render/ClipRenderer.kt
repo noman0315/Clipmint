@@ -126,16 +126,29 @@ object ClipRenderer {
                     kotlin.math.abs(opts.webcamBoxHeight - 0.28f) > 0.01f
             val hasCustomCropX = kotlin.math.abs(opts.frameCropX - 0.5f) > 0.01f
 
-            onProgress(5, "Analyzing framing (${renderThreads} core(s) cap)...")
-            val baseLayout = FaceLayoutAnalyzer.analyzeClipLayout(
-                sourceFile = request.sourceVideo,
-                startSeconds = effStart,
-                endSeconds = effEnd,
-                requestedMode = effLayout,
-                outputAspectRatio = effAspect,
-                hasCustomWebcamBox = hasCustomWebcamBox,
-                maxSamples = if (request.coolRenderMode) 4 else 6
-            )
+            val baseLayout = if (effLayout == "reframe") {
+                val reframeProfile = ReframeProfile.fromId(opts.reframeProfile)
+                onProgress(6, "Auto Reframe tracking (${reframeProfile.label})...")
+                FaceLayoutAnalyzer.analyzeReframeTrack(
+                    sourceFile = request.sourceVideo,
+                    startSeconds = effStart,
+                    endSeconds = effEnd,
+                    profile = reframeProfile,
+                    outputAspectRatio = effAspect,
+                    coolRenderMode = request.coolRenderMode
+                )
+            } else {
+                onProgress(5, "Analyzing framing (${renderThreads} core(s) cap)...")
+                FaceLayoutAnalyzer.analyzeClipLayout(
+                    sourceFile = request.sourceVideo,
+                    startSeconds = effStart,
+                    endSeconds = effEnd,
+                    requestedMode = effLayout,
+                    outputAspectRatio = effAspect,
+                    hasCustomWebcamBox = hasCustomWebcamBox,
+                    maxSamples = if (request.coolRenderMode) 4 else 6
+                )
+            }
 
             val layoutPlan = when {
                 effLayout == "stacked" && hasCustomWebcamBox -> {
@@ -149,6 +162,7 @@ object ClipRenderer {
                     )
                 }
                 effLayout == "stacked" -> baseLayout
+                effLayout == "reframe" -> baseLayout
                 effLayout == "center" || effLayout == "facetrack" -> baseLayout.copy(
                     layoutMode = effLayout,
                     cropCenterXFraction = if (hasCustomCropX) opts.frameCropX.coerceIn(0f, 1f) else baseLayout.cropCenterXFraction
@@ -605,11 +619,22 @@ object ClipRenderer {
             filters.add("[vbot]${buildGameCropFilter(wb, outW, botH)}")
             filters.add("[cam][game]vstack=inputs=2[vlay]")
         } else {
-            val cx = layoutPlan.cropCenterXFraction.coerceIn(0f, 1f)
-            filters.add(
-                "[$vLabel]scale=$outW:$outH:force_original_aspect_ratio=increase," +
-                    "crop=$outW:$outH:(iw-$outW)*${fmt(cx.toDouble())}:(ih-$outH)/2[vlay]"
+            val activeTrack = if (layoutPlan.layoutMode == "reframe" && layoutPlan.reframeTrack.size >= 2) {
+                if (keptSegments.isNotEmpty()) {
+                    AutoReframePlanner.remapTrackForSegments(layoutPlan.reframeTrack, keptSegments)
+                } else {
+                    layoutPlan.reframeTrack
+                }
+            } else {
+                emptyList()
+            }
+            val cropFilter = AutoReframePlanner.buildCropFilter(
+                outW = outW,
+                outH = outH,
+                cropCenterXFraction = layoutPlan.cropCenterXFraction,
+                reframeTrack = activeTrack
             )
+            filters.add("[$vLabel]scale=$outW:$outH:force_original_aspect_ratio=increase,$cropFilter[vlay]")
         }
         vLabel = "vlay"
 
@@ -788,9 +813,16 @@ object ClipRenderer {
             }
         }
 
-        val cx = layoutPlan.cropCenterXFraction.coerceIn(0f, 1f)
+        val coreTrack = if (layoutPlan.layoutMode == "reframe") layoutPlan.reframeTrack else emptyList()
         vfChain.add("scale=$outW:$outH:force_original_aspect_ratio=increase")
-        vfChain.add("crop=$outW:$outH:(iw-$outW)*${fmt(cx.toDouble())}:(ih-$outH)/2")
+        vfChain.add(
+            AutoReframePlanner.buildCropFilter(
+                outW = outW,
+                outH = outH,
+                cropCenterXFraction = layoutPlan.cropCenterXFraction,
+                reframeTrack = coreTrack
+            )
+        )
         if (assFile != null) {
             vfChain.add(CaptionFontManager.buildSubtitlesFilter(assFile, fontsDir))
         }

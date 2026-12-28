@@ -15,6 +15,7 @@ data class CreateEditDefaults(
     val captionPlacementLabel: String = "Bottom",
     val captionSize: String = "m",
     val layoutMode: String = "auto",
+    val reframeProfile: String = "irl",
     // Step 3 edit controls with exact requested defaults
     val cutPausesAndFillers: Boolean = true,
     val punchIns: Boolean = true,
@@ -58,6 +59,7 @@ data class CreateEditDefaults(
             captionSize = captionSize,
             aspectRatio = aspectRatio,
             layoutMode = layoutMode,
+            reframeProfile = reframeProfile,
             cutPauses = cutPausesAndFillers,
             cutFillers = cutPausesAndFillers,
             punchIns = punchIns,
@@ -99,6 +101,7 @@ object EditDefaultsStore {
             captionPlacementLabel = p.getString("captionPlacementLabel", "Bottom") ?: "Bottom",
             captionSize = p.getString("captionSize", "m") ?: "m",
             layoutMode = p.getString("layoutMode", "auto") ?: "auto",
+            reframeProfile = p.getString("reframeProfile", "irl") ?: "irl",
             cutPausesAndFillers = p.getBoolean("cutPausesAndFillers", true),
             punchIns = p.getBoolean("punchIns", true),
             showHookLine = p.getBoolean("showHookLine", true),
@@ -128,6 +131,7 @@ object EditDefaultsStore {
             .putString("captionPlacementLabel", defaults.captionPlacementLabel)
             .putString("captionSize", defaults.captionSize)
             .putString("layoutMode", defaults.layoutMode)
+            .putString("reframeProfile", defaults.reframeProfile)
             .putBoolean("cutPausesAndFillers", defaults.cutPausesAndFillers)
             .putBoolean("punchIns", defaults.punchIns)
             .putBoolean("showHookLine", defaults.showHookLine)
