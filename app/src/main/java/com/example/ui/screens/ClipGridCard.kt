@@ -299,22 +299,49 @@ fun ClipGridCard(
                     }
                 }
 
-                // Bottom-left status pill if not rendered
-                if (!isRendered) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.75f))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "Draft",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = StatusWarn
-                        )
+                // Bottom-left status / detected layout pill
+                val layoutBadgeText = remember(clip.layout) {
+                    com.example.core.render.FaceLayoutAnalyzer.displayLabelForMode(clip.layout)
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 6.dp, bottom = 6.dp, end = 52.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!isRendered) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Draft",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = StatusWarn
+                            )
+                        }
+                    }
+                    if (isRendered || (clip.layout.isNotBlank() && clip.layout != "auto")) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                .testTag("clip_layout_badge_${clip.id}")
+                        ) {
+                            Text(
+                                text = layoutBadgeText,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White.copy(alpha = 0.90f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 

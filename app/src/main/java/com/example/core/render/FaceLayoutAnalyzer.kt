@@ -12,13 +12,14 @@ import java.io.File
 import kotlin.coroutines.resume
 
 data class FaceLayoutPlan(
-    val layoutMode: String, // "center", "facetrack", "stacked", "reframe"
+    val layoutMode: String, // "center", "facetrack", "stacked", "reframe", "grid"
     val cropCenterXFraction: Float = 0.5f,
     val cropCenterYFraction: Float = 0.5f,
     val webcamBoxNorm: NormRect? = null,
     val facesDetected: Int = 0,
     val reframeTrack: List<ReframeKeyframe> = emptyList(),
-    val reframeProfileUsed: String = ""
+    val reframeProfileUsed: String = "",
+    val detectedReason: String = ""
 )
 
 data class NormRect(
@@ -29,11 +30,24 @@ data class NormRect(
 )
 
 /**
- * Samples frames from the clip span using MediaMetadataRetriever and runs the
- * bundled Google ML Kit Face Detection model (no model download required) to
- * pick facetrack center or stacked webcam panel framing.
+ * Samples 5-6 frames (start, middle, end) from the clip span using MediaMetadataRetriever
+ * and runs bundled Google ML Kit Face Detection plus a lightweight tile-grid check to pick
+ * one locked layout for the entire clip:
+ *   - "stacked": Gameplay + Facecam (1 small fixed face in a corner/edge)
+ *   - "grid": Grid / Video Call (>= 4 faces or visual tile separators)
+ *   - "reframe" / "facetrack": Single Speaker (gentle smooth tracking)
+ *   - "center": Gameplay Only (no faces)
  */
 object FaceLayoutAnalyzer {
+
+    fun displayLabelForMode(mode: String?): String = when (mode?.trim()?.lowercase()) {
+        "stacked" -> "Gameplay + Facecam"
+        "grid" -> "Grid / Call"
+        "reframe", "facetrack" -> "Single Speaker"
+        "center" -> "Gameplay Only"
+        "auto", null, "" -> "Auto"
+        else -> mode.replaceFirstChar { it.uppercase() }
+    }
 
     internal fun isPortraitOrSquareSource(width: Int, height: Int, rotationDegrees: Int = 0): Boolean {
         if (width <= 0 || height <= 0) return false
@@ -55,6 +69,147 @@ object FaceLayoutAnalyzer {
         return false
     }
 
+    /**
+     * Detects straight interior horizontal + vertical separator lines (typical of Zoom/Meet/Discord
+     * video-call grids) on a small grayscale luminance buffer.
+     * Pure JVM function so it can be unit-tested directly without Android Bitmaps.
+     */
+    internal fun detectTileGridFromLuminance(luma: FloatArray, width: Int, height: Int): Boolean {
+        if (width < 24 || height < 18 || luma.size < width * height) return false
+
+        var sum = 0.0
+        var sumSq = 0.0
+        val total = width * height
+        for (i in 0 until total) {
+            val v = luma[i].toDouble()
+            sum += v
+            sumSq += v * v
+        }
+        val mean = sum / total
+        val variance = (sumSq / total) - (mean * mean)
+        // Reject blank/solid-black/solid-color frames
+        if (variance < 0.008) return false
+
+        fun isHorizontalBorder(y: Int): Boolean {
+            if (y < 2 || y >= height - 2) return false
+            val rowOff = y * width
+            val aboveOff = (y - 2) * width
+            val belowOff = (y + 2) * width
+            var rowSum = 0.0
+            var rowSumSq = 0.0
+            var diffSum = 0.0
+            for (x in 0 until width) {
+                val c = luma[rowOff + x].toDouble()
+                val a = luma[aboveOff + x].toDouble()
+                val b = luma[belowOff + x].toDouble()
+                rowSum += c
+                rowSumSq += c * c
+                diffSum += kotlin.math.abs(c - a) + kotlin.math.abs(c - b)
+            }
+            val rowMean = rowSum / width
+            val rowVar = (rowSumSq / width) - (rowMean * rowMean)
+            val avgDiff = diffSum / (width * 2.0)
+            // Uniform straight border (low variance along the line) with clear jump to neighbor rows
+            val isDarkOrUniform = rowMean < 0.24 || rowVar < 0.0045
+            val distinctPixels = run {
+                var hits = 0
+                for (x in 0 until width) {
+                    val c = luma[rowOff + x]
+                    val neighborAvg = 0.5f * (luma[aboveOff + x] + luma[belowOff + x])
+                    if (kotlin.math.abs(c - neighborAvg) > 0.06f && kotlin.math.abs(c - rowMean.toFloat()) < 0.14f) {
+                        hits++
+                    }
+                }
+                hits >= (width * 0.70f)
+            }
+            return isDarkOrUniform && avgDiff > 0.08 && distinctPixels
+        }
+
+        fun isVerticalBorder(x: Int): Boolean {
+            if (x < 2 || x >= width - 2) return false
+            var colSum = 0.0
+            var colSumSq = 0.0
+            var diffSum = 0.0
+            for (y in 0 until height) {
+                val c = luma[y * width + x].toDouble()
+                val l = luma[y * width + (x - 2)].toDouble()
+                val r = luma[y * width + (x + 2)].toDouble()
+                colSum += c
+                colSumSq += c * c
+                diffSum += kotlin.math.abs(c - l) + kotlin.math.abs(c - r)
+            }
+            val colMean = colSum / height
+            val colVar = (colSumSq / height) - (colMean * colMean)
+            val avgDiff = diffSum / (height * 2.0)
+            val isDarkOrUniform = colMean < 0.24 || colVar < 0.0045
+            val distinctPixels = run {
+                var hits = 0
+                for (y in 0 until height) {
+                    val c = luma[y * width + x]
+                    val neighborAvg = 0.5f * (luma[y * width + (x - 2)] + luma[y * width + (x + 2)])
+                    if (kotlin.math.abs(c - neighborAvg) > 0.06f && kotlin.math.abs(c - colMean.toFloat()) < 0.14f) {
+                        hits++
+                    }
+                }
+                hits >= (height * 0.70f)
+            }
+            return isDarkOrUniform && avgDiff > 0.08 && distinctPixels
+        }
+
+        fun countClusters(indices: List<Int>, minGap: Int): Int {
+            if (indices.isEmpty()) return 0
+            var count = 1
+            var last = indices[0]
+            for (i in 1 until indices.size) {
+                if (indices[i] - last >= minGap) {
+                    count++
+                    last = indices[i]
+                }
+            }
+            return count
+        }
+
+        val hStart = (height * 0.18f).toInt().coerceAtLeast(2)
+        val hEnd = (height * 0.82f).toInt().coerceAtMost(height - 3)
+        val vStart = (width * 0.16f).toInt().coerceAtLeast(2)
+        val vEnd = (width * 0.84f).toInt().coerceAtMost(width - 3)
+
+        val hLines = (hStart..hEnd).filter { isHorizontalBorder(it) }
+        val vLines = (vStart..vEnd).filter { isVerticalBorder(it) }
+
+        val hBands = countClusters(hLines, (height * 0.14f).toInt().coerceAtLeast(4))
+        val vBands = countClusters(vLines, (width * 0.14f).toInt().coerceAtLeast(4))
+
+        // At least 1 interior horizontal AND 1 interior vertical separator => >= 2x2 (4+) tiles
+        return hBands >= 1 && vBands >= 1 && (hBands + vBands) >= 2
+    }
+
+    private fun isGridFrame(bitmap: Bitmap): Boolean {
+        val tw = 96
+        val th = 54
+        val tiny = if (bitmap.width == tw && bitmap.height == th) {
+            bitmap
+        } else {
+            Bitmap.createScaledBitmap(bitmap, tw, th, true)
+        }
+        return try {
+            val pixels = IntArray(tw * th)
+            tiny.getPixels(pixels, 0, tw, 0, 0, tw, th)
+            val luma = FloatArray(tw * th) { i ->
+                val p = pixels[i]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+            }
+            detectTileGridFromLuminance(luma, tw, th)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            if (tiny !== bitmap && !tiny.isRecycled) tiny.recycle()
+        }
+    }
+
     internal fun resolveLayoutPlan(
         requestedMode: String,
         outputAspectRatio: String,
@@ -62,10 +217,57 @@ object FaceLayoutAnalyzer {
         hasCustomWebcamBox: Boolean,
         centersX: List<Float>,
         centersY: List<Float>,
-        cornerBoxes: List<NormRect>
+        cornerBoxes: List<NormRect>,
+        facesPerFrame: List<Int> = emptyList(),
+        gridFramesDetected: Int = 0,
+        primaryAreas: List<Float> = emptyList()
     ): FaceLayoutPlan {
+        val maxFaces = facesPerFrame.maxOrNull() ?: if (centersX.isEmpty()) 0 else 1
+        val avgFaces = if (facesPerFrame.isNotEmpty()) facesPerFrame.average() else 0.0
+        val framesWithFourPlus = facesPerFrame.count { it >= 4 }
+
+        if (requestedMode == "grid") {
+            return FaceLayoutPlan(
+                layoutMode = "grid",
+                facesDetected = maxFaces,
+                detectedReason = "Manual: Grid / Call"
+            )
+        }
+        if (requestedMode == "center") {
+            return FaceLayoutPlan(
+                layoutMode = "center",
+                facesDetected = 0,
+                detectedReason = "Manual: Gameplay Only"
+            )
+        }
+
+        // In Auto mode, detect Zoom/Meet/Discord call grids FIRST before considering facecam or tracking.
+        val isAutoGrid = requestedMode == "auto" &&
+            !isWideOutputAspect(outputAspectRatio) &&
+            (framesWithFourPlus >= 2 || (maxFaces >= 4 && avgFaces >= 2.5) || gridFramesDetected >= 2)
+        if (isAutoGrid) {
+            val reason = when {
+                framesWithFourPlus >= 2 || (maxFaces >= 4 && avgFaces >= 2.5) ->
+                    "Detected video call grid ($maxFaces faces)"
+                else -> "Detected multi-tile grid layout"
+            }
+            return FaceLayoutPlan(
+                layoutMode = "grid",
+                cropCenterXFraction = 0.5f,
+                cropCenterYFraction = 0.5f,
+                webcamBoxNorm = null,
+                facesDetected = maxFaces,
+                reframeTrack = emptyList(),
+                detectedReason = reason
+            )
+        }
+
         if (centersX.isEmpty()) {
-            return FaceLayoutPlan("center", facesDetected = 0)
+            return FaceLayoutPlan(
+                layoutMode = "center",
+                facesDetected = 0,
+                detectedReason = "No face found (Gameplay Only)"
+            )
         }
 
         val medianX = centersX.sorted()[centersX.size / 2]
@@ -79,17 +281,54 @@ object FaceLayoutAnalyzer {
             height = boxes.map { it.height }.average().toFloat()
         )
 
+        val cornerStable = if (cornerBoxes.size >= 2) {
+            val cxs = cornerBoxes.map { it.left + it.width / 2f }
+            val cys = cornerBoxes.map { it.top + it.height / 2f }
+            val spreadX = (cxs.maxOrNull() ?: 0f) - (cxs.minOrNull() ?: 0f)
+            val spreadY = (cys.maxOrNull() ?: 0f) - (cys.minOrNull() ?: 0f)
+            spreadX <= 0.18f && spreadY <= 0.18f
+        } else {
+            cornerBoxes.isNotEmpty()
+        }
+
         val allowAutoSplit = !isWideOutputAspect(outputAspectRatio) && !isSourcePortraitOrSquare
         return when {
             requestedMode == "stacked" && cornerBoxes.isNotEmpty() && (hasCustomWebcamBox || allowAutoSplit) -> {
-                FaceLayoutPlan("stacked", medianX, medianY, avgBox(cornerBoxes), centersX.size)
+                FaceLayoutPlan(
+                    layoutMode = "stacked",
+                    cropCenterXFraction = medianX,
+                    cropCenterYFraction = medianY,
+                    webcamBoxNorm = avgBox(cornerBoxes),
+                    facesDetected = maxFaces,
+                    detectedReason = "Locked Gameplay + Facecam"
+                )
             }
-            requestedMode == "auto" && allowAutoSplit && cornerBoxes.isNotEmpty() -> {
-                FaceLayoutPlan("stacked", medianX, medianY, avgBox(cornerBoxes), centersX.size)
+            requestedMode == "auto" && allowAutoSplit && cornerBoxes.isNotEmpty() && cornerStable -> {
+                FaceLayoutPlan(
+                    layoutMode = "stacked",
+                    cropCenterXFraction = medianX,
+                    cropCenterYFraction = medianY,
+                    webcamBoxNorm = avgBox(cornerBoxes),
+                    facesDetected = maxFaces,
+                    detectedReason = "Detected fixed facecam + gameplay"
+                )
             }
             else -> {
                 // Dead zone around center so minor head jitter doesn't shift crop
-                FaceLayoutPlan("facetrack", snappedX, medianY, null, centersX.size)
+                val avgArea = if (primaryAreas.isNotEmpty()) primaryAreas.average() else 0.0
+                val reason = if (avgArea >= 0.08) {
+                    "Detected single speaker"
+                } else {
+                    "Single speaker framing"
+                }
+                FaceLayoutPlan(
+                    layoutMode = "facetrack",
+                    cropCenterXFraction = snappedX,
+                    cropCenterYFraction = medianY,
+                    webcamBoxNorm = null,
+                    facesDetected = maxFaces,
+                    detectedReason = reason
+                )
             }
         }
     }
@@ -104,7 +343,16 @@ object FaceLayoutAnalyzer {
         maxSamples: Int = 6
     ): FaceLayoutPlan = withContext(Dispatchers.IO) {
         if (requestedMode == "center") {
-            return@withContext FaceLayoutPlan("center")
+            return@withContext FaceLayoutPlan(
+                layoutMode = "center",
+                detectedReason = "Manual: Gameplay Only"
+            )
+        }
+        if (requestedMode == "grid") {
+            return@withContext FaceLayoutPlan(
+                layoutMode = "grid",
+                detectedReason = "Manual: Grid / Call"
+            )
         }
 
         var retriever: MediaMetadataRetriever? = null
@@ -126,26 +374,34 @@ object FaceLayoutAnalyzer {
                     .setMinFaceSize(0.05f)
                     .build()
             )
-            val sampleCount = maxSamples.coerceIn(2, 6)
+            // Always sample 5-6 exact frames across start, middle, and end (quality over speed).
+            val sampleCount = maxSamples.coerceIn(5, 6)
             val span = (endSeconds - startSeconds).coerceAtLeast(1.0)
             val centersX = mutableListOf<Float>()
             val centersY = mutableListOf<Float>()
             val cornerBoxes = mutableListOf<NormRect>()
+            val facesPerFrame = mutableListOf<Int>()
+            val primaryAreas = mutableListOf<Float>()
+            val rawTimedSamples = mutableListOf<Pair<Double, Float?>>()
+            var gridFramesDetected = 0
 
             for (i in 0 until sampleCount) {
-                val tSec = startSeconds + (span * (i + 0.5) / sampleCount)
+                // Span from near-start through middle to near-end
+                val frac = if (sampleCount <= 1) 0.5 else 0.08 + (0.84 * i / (sampleCount - 1))
+                val relSec = span * frac
+                val tSec = startSeconds + relSec
                 val timeUs = (tSec * 1_000_000.0).toLong()
                 val rawFrame: Bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
                     retriever.getScaledFrameAtTime(
                         timeUs,
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
                         480,
                         480
                     )
                 } else {
                     retriever.getFrameAtTime(
                         timeUs,
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                        MediaMetadataRetriever.OPTION_CLOSEST
                     )
                 } ?: continue
 
@@ -162,10 +418,20 @@ object FaceLayoutAnalyzer {
                     if (sourcePortraitOrSquare == null) {
                         sourcePortraitOrSquare = isPortraitOrSquareSource(frame.width, frame.height, 0)
                     }
+                    if (isGridFrame(frame)) {
+                        gridFramesDetected++
+                    }
                     val imgW = frame.width.toFloat().coerceAtLeast(1f)
                     val imgH = frame.height.toFloat().coerceAtLeast(1f)
-                    val faces = detectFaces(detector, frame)
-                    val primary = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: continue
+                    val faces = detectFaces(detector, frame).filter {
+                        it.boundingBox.width() >= 10 && it.boundingBox.height() >= 10
+                    }
+                    facesPerFrame.add(faces.size)
+                    val primary = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                    if (primary == null) {
+                        rawTimedSamples.add(relSec to null)
+                        continue
+                    }
                     val box = primary.boundingBox
                     val cx = (box.centerX() / imgW).coerceIn(0.0f, 1.0f)
                     val cy = (box.centerY() / imgH).coerceIn(0.0f, 1.0f)
@@ -173,6 +439,8 @@ object FaceLayoutAnalyzer {
 
                     centersX.add(cx)
                     centersY.add(cy)
+                    primaryAreas.add(areaFraction)
+                    rawTimedSamples.add(relSec to cx)
 
                     val normW = ((box.width() * 3.0f) / imgW).coerceIn(0.20f, 0.44f)
                     val normH = ((box.height() * 2.6f) / imgH).coerceIn(0.22f, 0.46f)
@@ -183,9 +451,10 @@ object FaceLayoutAnalyzer {
                         height = normH
                     )
 
-                    // Face near an edge/corner with webcam-like size suggests a streamer/PC cam overlay
+                    // Only count as a webcam overlay when there is 1 face sitting stably in a corner/edge.
+                    // Multi-face Zoom/call grids must never populate cornerBoxes.
                     val onEdgeOrCorner = cx < 0.38f || cx > 0.62f || cy < 0.42f || cy > 0.58f
-                    if (onEdgeOrCorner && areaFraction < 0.18f) {
+                    if (faces.size == 1 && onEdgeOrCorner && areaFraction < 0.18f) {
                         cornerBoxes.add(faceCrop)
                     }
                 } finally {
@@ -193,17 +462,45 @@ object FaceLayoutAnalyzer {
                 }
             }
 
-            resolveLayoutPlan(
+            val resolved = resolveLayoutPlan(
                 requestedMode = requestedMode,
                 outputAspectRatio = outputAspectRatio,
                 isSourcePortraitOrSquare = sourcePortraitOrSquare ?: false,
                 hasCustomWebcamBox = hasCustomWebcamBox,
                 centersX = centersX,
                 centersY = centersY,
-                cornerBoxes = cornerBoxes
+                cornerBoxes = cornerBoxes,
+                facesPerFrame = facesPerFrame,
+                gridFramesDetected = gridFramesDetected,
+                primaryAreas = primaryAreas
             )
+
+            // If Auto picked a single speaker on a wide source and the speaker moves across the frame,
+            // build a gentle smooth tracking path directly from these 6 samples (no extra scan, zero jumps).
+            val isSingleSpeakerMoving = resolved.layoutMode == "facetrack" &&
+                requestedMode == "auto" &&
+                !(sourcePortraitOrSquare ?: false) &&
+                !isWideOutputAspect(outputAspectRatio) &&
+                centersX.size >= 3 &&
+                ((centersX.maxOrNull() ?: 0f) - (centersX.minOrNull() ?: 0f)) >= 0.08f
+
+            if (isSingleSpeakerMoving) {
+                val track = AutoReframePlanner.smoothTrack(
+                    rawSamples = rawTimedSamples,
+                    profile = ReframeProfile.PODCAST,
+                    fallbackCenterX = resolved.cropCenterXFraction
+                )
+                if (track.size >= 2) {
+                    resolved.copy(
+                        layoutMode = "reframe",
+                        reframeTrack = track,
+                        reframeProfileUsed = ReframeProfile.PODCAST.id,
+                        detectedReason = "Single speaker (smooth follow)"
+                    )
+                } else resolved
+            } else resolved
         } catch (_: Throwable) {
-            FaceLayoutPlan("center")
+            FaceLayoutPlan("center", detectedReason = "Fallback: Gameplay Only")
         } finally {
             try { detector?.close() } catch (_: Throwable) {}
             try { retriever?.release() } catch (_: Throwable) {}

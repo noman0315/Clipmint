@@ -553,38 +553,56 @@ private fun FrameSheetBody(
         }
     }
 
+    val detectedLabel = com.example.core.render.FaceLayoutAnalyzer.displayLabelForMode(clip.layout)
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth().testTag("frame_detected_layout_badge")
+    ) {
+        Text(
+            text = "Detected layout: $detectedLabel",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+    }
+
     Text("Layout mode", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(
             "auto" to "Auto",
-            "reframe" to "Auto reframe",
-            "facetrack" to "Face-track",
-            "stacked" to "Split screen",
-            "center" to "Center"
+            "stacked" to "Gameplay + Facecam",
+            "grid" to "Grid",
+            "reframe" to "Single Speaker",
+            "center" to "Gameplay Only"
         ).forEach { (id, label) ->
+            val isSelected = options.layoutMode == id || (id == "reframe" && options.layoutMode == "facetrack")
             ClipMintPillChip(
-                selected = options.layoutMode == id,
+                selected = isSelected,
                 onClick = { onOptionsChange(options.copy(layoutMode = id)) },
-                label = { Text(label) }
+                label = { Text(label) },
+                modifier = Modifier.testTag("frame_layout_$id")
             )
         }
     }
 
-    val isReframe = options.layoutMode == "reframe"
+    val isGrid = options.layoutMode == "grid"
+    val isReframe = options.layoutMode == "reframe" || options.layoutMode == "facetrack"
     if (isReframe) {
         val activeProfile = com.example.core.render.ReframeProfile.fromId(options.reframeProfile)
-        Text("Auto reframe style", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Text("Single Speaker tracking style", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             com.example.core.render.ReframeProfile.entries.forEach { profile ->
                 ClipMintPillChip(
                     selected = activeProfile == profile,
-                    onClick = { onOptionsChange(options.copy(reframeProfile = profile.id)) },
+                    onClick = { onOptionsChange(options.copy(layoutMode = "reframe", reframeProfile = profile.id)) },
                     label = { Text(profile.label) }
                 )
             }
         }
         Text(
-            text = activeProfile.description,
+            text = "${activeProfile.description} Zoom only triggers on loud spikes or laughter.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -593,8 +611,9 @@ private fun FrameSheetBody(
     val isStacked = options.layoutMode == "stacked"
     Text(
         text = when {
-            isStacked -> "Drag the red webcam box to move it. Drag the bottom-right corner handle to resize it."
-            isReframe -> "Auto reframe smoothly pans across 16:9 to follow a single person in 9:16. Re-render to apply."
+            isGrid -> "Full video-call grid stays intact inside 9:16 with blurred top & bottom fill. Face tracking and zoom are disabled."
+            isStacked -> "Drag the red webcam box to move it. Drag the bottom-right corner handle to resize it. Crop stays locked for the whole clip."
+            isReframe -> "Smooth Single Speaker tracking follows the speaker gently with no sudden jumps. Re-render to apply."
             else -> "Drag left or right on the picture to choose the horizontal framing."
         },
         style = MaterialTheme.typography.bodySmall,
@@ -617,7 +636,7 @@ private fun FrameSheetBody(
             .background(Color(0xFF101010))
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
             .then(
-                if (!isStacked) {
+                if (!isStacked && !isGrid) {
                     Modifier.pointerInput(Unit) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -727,6 +746,24 @@ private fun FrameSheetBody(
                     )
                 }
             }
+        } else if (isGrid) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(2.dp, AccentRed.copy(alpha = 0.7f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Text(
+                    text = "Full grid kept intact (blur fill top & bottom)",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
         } else {
             // Draggable horizontal crop window indicator
             val guideFraction = when (options.aspectRatio) {
@@ -748,10 +785,10 @@ private fun FrameSheetBody(
     }
 
     Text(
-        text = if (isStacked) {
-            "Box: X ${(boxLeft * 100).toInt()}% • Y ${(boxTop * 100).toInt()}% • W ${(boxW * 100).toInt()}% • H ${(boxH * 100).toInt()}%"
-        } else {
-            "Horizontal pan: ${(cropX * 100).toInt()}%"
+        text = when {
+            isGrid -> "Side cropping, face tracking, and auto zoom are OFF."
+            isStacked -> "Box: X ${(boxLeft * 100).toInt()}% • Y ${(boxTop * 100).toInt()}% • W ${(boxW * 100).toInt()}% • H ${(boxH * 100).toInt()}%"
+            else -> "Horizontal pan: ${(cropX * 100).toInt()}%"
         },
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant

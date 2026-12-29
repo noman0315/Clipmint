@@ -45,7 +45,7 @@ object AssCaptionGenerator {
             id = "clean", label = "Clean", fontName = "Montserrat ExtraBold", fontFile = "montserrat_extrabold.ttf",
             sizeFraction = 0.056, outlineFraction = 0.013, shadowFraction = 0.0, spacing = 0,
             primaryHex = "FFFFFF", activeHex = "FFD54A", edgeHex = "000000",
-            upperCase = false, wordsPerLine = 5, maxChars = 30, popEffect = false, opaqueBox = true
+            upperCase = false, wordsPerLine = 4, maxChars = 26, popEffect = false, opaqueBox = true
         ),
         "comic" to CaptionPresetStyle(
             id = "comic", label = "Comic", fontName = "Bangers", fontFile = "bangers.ttf",
@@ -154,19 +154,20 @@ object AssCaptionGenerator {
         val outlineStr = String.format(java.util.Locale.US, "%.1f", outline)
         val shadowStr = String.format(java.util.Locale.US, "%.1f", shadow)
 
+        val safeMarginX = maxOf(64, (width * 0.08).roundToInt())
         val sb = StringBuilder()
         sb.appendLine("[Script Info]")
         sb.appendLine("ScriptType: v4.00+")
         sb.appendLine("PlayResX: $width")
         sb.appendLine("PlayResY: $height")
-        sb.appendLine("WrapStyle: 2")
+        sb.appendLine("WrapStyle: 0")
         sb.appendLine("ScaledBorderAndShadow: yes")
         sb.appendLine()
         sb.appendLine("[V4+ Styles]")
         sb.appendLine("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding")
-        sb.appendLine("Style: Default,$fontName,$fontSize,$primaryColor,$activeColor,$edgeColor,$backColor,-1,0,0,0,100,100,$styleSpacing,0,$borderStyle,$outlineStr,$shadowStr,5,40,40,0,1")
-        sb.appendLine("Style: Title,$fontName,$titleSize,&H00FFFFFF,&H00FFE14D,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,6,0,8,50,50,${(height * 0.06).roundToInt()},1")
-        sb.appendLine("Style: CustomText,$fontName,${(titleSize * 0.92).roundToInt().coerceAtLeast(22)},&H00FFE14D,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0,0,3,5,0,8,50,50,${(height * 0.14).roundToInt()},1")
+        sb.appendLine("Style: Default,$fontName,$fontSize,$primaryColor,$activeColor,$edgeColor,$backColor,-1,0,0,0,100,100,$styleSpacing,0,$borderStyle,$outlineStr,$shadowStr,5,$safeMarginX,$safeMarginX,0,1")
+        sb.appendLine("Style: Title,$fontName,$titleSize,&H00FFFFFF,&H00FFE14D,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,3,6,0,8,$safeMarginX,$safeMarginX,${(height * 0.06).roundToInt()},1")
+        sb.appendLine("Style: CustomText,$fontName,${(titleSize * 0.92).roundToInt().coerceAtLeast(22)},&H00FFE14D,&H00FFFFFF,&H00000000,&H88000000,-1,0,0,0,100,100,0,0,3,5,0,8,$safeMarginX,$safeMarginX,${(height * 0.14).roundToInt()},1")
         sb.appendLine("Style: Reaction,$fontName,$reactionSize,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,2,7,48,48,${(height * 0.06).roundToInt()},1")
         sb.appendLine()
         sb.appendLine("[Events]")
@@ -224,7 +225,7 @@ object AssCaptionGenerator {
 
         // Group words into short punchy lines
         var relativeIdx = 0
-        val relativeWords = words.mapNotNull { w ->
+        val rawClipWords = words.mapNotNull { w ->
             val relStart = w.start - clipStartSeconds
             val relEnd = w.end - clipStartSeconds
             if (relEnd <= 0.0 || relStart >= clipDurationSeconds) return@mapNotNull null
@@ -236,34 +237,42 @@ object AssCaptionGenerator {
             val mappedStart = remapTime(relStart.coerceIn(0.0, clipDurationSeconds)) ?: return@mapNotNull null
             val mappedEnd = remapTime(relEnd.coerceIn(relStart.coerceIn(0.0, clipDurationSeconds) + 0.05, clipDurationSeconds))
                 ?: (mappedStart + 0.25).coerceAtMost(effectiveDuration)
-            val baseText = if (shouldUpperCase && !containsRtlArabicScript(rawToken)) {
-                rawToken.uppercase()
-            } else {
-                rawToken
-            }
-            val emoji = if (emojiEnabled) AutoEditPlanner.emojiForWord(rawToken) else null
-            val finalWord = if (emoji != null) "$baseText $emoji" else baseText
-
             TranscriptWord(
-                word = finalWord,
+                word = rawToken,
                 start = mappedStart.coerceIn(0.0, effectiveDuration),
                 end = mappedEnd.coerceIn(mappedStart.coerceIn(0.0, effectiveDuration) + 0.05, effectiveDuration)
             )
         }
 
+        // Strip non-spoken cues ((LAUGHS), (BELL RINGS), [music], ♪, >>) and deduplicate rolling repeats
+        val cleanedWords = sanitizeAndDedupeWords(rawClipWords).map { w ->
+            val baseText = if (shouldUpperCase && !containsRtlArabicScript(w.word)) {
+                w.word.uppercase()
+            } else {
+                w.word
+            }
+            val emoji = if (emojiEnabled) AutoEditPlanner.emojiForWord(w.word) else null
+            val finalWord = if (emoji != null) "$baseText $emoji" else baseText
+            w.copy(word = finalWord)
+        }
+
+        // Strictly max 4 words at a time, centered inside generous horizontal safe margins.
         val effWordsPerLine = when (sizeKey) {
             "xl" -> minOf(preset.wordsPerLine, 2)
             "l" -> minOf(preset.wordsPerLine, 3)
-            "s" -> maxOf(preset.wordsPerLine, 4)
-            else -> preset.wordsPerLine
+            "s" -> minOf(maxOf(preset.wordsPerLine, 4), 4)
+            else -> minOf(preset.wordsPerLine, 4)
+        }.coerceIn(1, 4)
+        val usableWidthPx = (width - safeMarginX * 2).coerceAtLeast(160)
+        val approxCharsPerLine = (usableWidthPx / (fontSize * 0.62)).toInt().coerceIn(8, 28)
+        val sizeCharCap = when (sizeKey) {
+            "xl" -> minOf(preset.maxChars, 12)
+            "l" -> minOf(preset.maxChars, 16)
+            "s" -> minOf(maxOf(preset.maxChars, 22), 26)
+            else -> minOf(preset.maxChars, 22)
         }
-        val effMaxChars = when (sizeKey) {
-            "xl" -> minOf(preset.maxChars, 11)
-            "l" -> minOf(preset.maxChars, 15)
-            "s" -> maxOf(preset.maxChars, 26)
-            else -> preset.maxChars
-        }
-        val groups = groupWords(relativeWords, effWordsPerLine, effMaxChars)
+        val effMaxChars = minOf(sizeCharCap, approxCharsPerLine).coerceAtLeast(8)
+        val groups = groupWords(cleanedWords, effWordsPerLine, effMaxChars)
         for (group in groups) {
             for (activeIdx in group.indices) {
                 val activeWord = group[activeIdx]
@@ -330,6 +339,133 @@ object AssCaptionGenerator {
         }
         if (current.isNotEmpty()) groups.add(current)
         return groups
+    }
+
+    private val inlineCueRegex = Regex("""\([^)]*\)|\[[^\]]*]|\*[^*]*\*|♪[^♪]*♪|[♪♫]+|>{2,}""")
+    private val nonSpokenCueWords = setOf(
+        "laughs", "laughing", "laughter", "chuckles", "chuckle", "giggles",
+        "music", "singing", "applause", "cheering", "cheers", "clapping",
+        "bell", "rings", "ringing", "beep", "sigh", "sighs", "gasp", "gasps",
+        "cough", "coughs", "snicker", "snickers", "groan", "groans", "scream",
+        "screams", "screaming", "silence", "inaudible", "crosstalk", "sfx", "sound", "sounds"
+    )
+
+    /**
+     * Removes non-spoken transcript cues such as (LAUGHS), (BELL RINGS), [music], *sighs*,
+     * music notes, and speaker chevrons (>>), including cues split across consecutive tokens.
+     * Then removes consecutive duplicate words and rolling overlapping phrases (e.g. from
+     * auto-generated YouTube SRT lines where "WHY I SHOULD'VE" repeats twice).
+     */
+    internal fun sanitizeAndDedupeWords(words: List<TranscriptWord>): List<TranscriptWord> {
+        if (words.isEmpty()) return emptyList()
+
+        // Pass 1: strip inline & multi-token bracketed/parenthesized/asterisk/music-note cues
+        val stripped = mutableListOf<TranscriptWord>()
+        var openCloser: Char? = null
+        var openSpanCount = 0
+
+        for (w in words) {
+            var token = w.word.trim()
+            if (token.isEmpty()) continue
+
+            if (openCloser != null) {
+                val closeIdx = token.indexOf(openCloser)
+                openSpanCount++
+                if (closeIdx >= 0) {
+                    token = token.substring(closeIdx + 1).trim()
+                    openCloser = null
+                    openSpanCount = 0
+                } else if (openSpanCount >= 6) {
+                    // Safety cap so a malformed unclosed bracket never swallows the whole clip
+                    openCloser = null
+                    openSpanCount = 0
+                } else {
+                    continue
+                }
+            }
+
+            // Strip complete inline cues like (LAUGHS), [music], *sighs*, ♪, >>
+            token = inlineCueRegex.replace(token, " ").trim()
+
+            // Detect start of a multi-token cue like "(BELL" ... "RINGS)" or "[soft" ... "music]"
+            val openerPair = listOf('(' to ')', '[' to ']', '*' to '*', '♪' to '♪')
+                .firstOrNull { (op, _) -> token.contains(op) }
+            if (openerPair != null) {
+                val (op, cl) = openerPair
+                val opIdx = token.indexOf(op)
+                val before = token.substring(0, opIdx).trim()
+                val afterOp = token.substring(opIdx + 1)
+                val clIdx = afterOp.indexOf(cl)
+                if (clIdx >= 0) {
+                    token = (before + " " + afterOp.substring(clIdx + 1)).trim()
+                } else {
+                    openCloser = cl
+                    openSpanCount = 1
+                    token = before
+                }
+            }
+
+            token = token.replace(">>", "").trim()
+            // Remove leftover standalone punctuation or empty tokens
+            val hasSpeakableChar = token.any { it.isLetterOrDigit() }
+            if (!hasSpeakableChar) continue
+
+            // Guard against stray single cue tokens stripped of brackets (rare edge case)
+            val normSingle = normalizeForCompare(token)
+            if (token.startsWith("(") || token.startsWith("[") || token.endsWith(")") || token.endsWith("]")) {
+                if (normSingle in nonSpokenCueWords) continue
+            }
+
+            stripped.add(w.copy(word = token))
+        }
+
+        if (stripped.size <= 1) return stripped
+
+        // Pass 2: remove consecutive duplicate single words & rolling duplicate n-grams (1..8 words within 4.5s)
+        val out = mutableListOf<TranscriptWord>()
+        val normOut = mutableListOf<String>()
+        var i = 0
+        while (i < stripped.size) {
+            var skippedSpan = 0
+            val maxK = minOf(8, out.size, stripped.size - i)
+            for (k in maxK downTo 1) {
+                val windowStart = stripped[i].start
+                val prevWindowEnd = out[out.size - 1].end
+                if (windowStart - prevWindowEnd > 4.5) continue
+                var matches = true
+                for (j in 0 until k) {
+                    val prevNorm = normOut[normOut.size - k + j]
+                    val currNorm = normalizeForCompare(stripped[i + j].word)
+                    if (prevNorm.isEmpty() || prevNorm != currNorm) {
+                        matches = false
+                        break
+                    }
+                }
+                if (matches) {
+                    skippedSpan = k
+                    break
+                }
+            }
+            if (skippedSpan > 0) {
+                i += skippedSpan
+                continue
+            }
+            val w = stripped[i]
+            out.add(w)
+            normOut.add(normalizeForCompare(w.word))
+            i++
+        }
+        return out
+    }
+
+    private fun normalizeForCompare(token: String): String {
+        val sb = StringBuilder(token.length)
+        for (ch in token) {
+            if (ch.isLetterOrDigit() || ch == '\'' || ch == '’') {
+                sb.append(if (ch == '’') '\'' else ch.lowercaseChar())
+            }
+        }
+        return sb.toString()
     }
 
     private fun escapeAss(raw: String): String =

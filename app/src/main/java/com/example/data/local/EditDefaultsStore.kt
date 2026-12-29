@@ -19,7 +19,7 @@ data class CreateEditDefaults(
     // Step 3 edit controls with exact requested defaults
     val cutPausesAndFillers: Boolean = true,
     val punchIns: Boolean = true,
-    val showHookLine: Boolean = true,
+    val showHookLine: Boolean = false,
     val keepClipTitleOnTop: Boolean = false,
     val showEmojis: Boolean = false,
     val autoBRoll: Boolean = false,
@@ -30,7 +30,7 @@ data class CreateEditDefaults(
     val musicLevel: String = "medium", // "low", "medium", "high" (used when musicEnabled == true)
     val addSfx: Boolean = false,
     val reactionOnBigMoment: Boolean = false,
-    val reactionEmoji: String = "🔥",
+    val reactionEmoji: String = "",
     val replayOpener: Boolean = true,
     val voiceBoostLevel: String = "off" // "off", "little", "lot"
 ) {
@@ -80,8 +80,8 @@ data class CreateEditDefaults(
             },
             addSfx = addSfx,
             useCustomSfxAuto = addSfx,
-            reactionOnBigMoment = reactionOnBigMoment,
-            reactionEmoji = if (reactionOnBigMoment) reactionEmoji.ifBlank { "🔥" } else "",
+            reactionOnBigMoment = false,
+            reactionEmoji = "",
             replayOpener = replayOpener,
             voiceBoostLevel = voiceBoostLevel.lowercase().ifBlank { "off" }
         )
@@ -104,7 +104,7 @@ object EditDefaultsStore {
             reframeProfile = p.getString("reframeProfile", "irl") ?: "irl",
             cutPausesAndFillers = p.getBoolean("cutPausesAndFillers", true),
             punchIns = p.getBoolean("punchIns", true),
-            showHookLine = p.getBoolean("showHookLine", true),
+            showHookLine = p.getBoolean("showHookLine", false),
             keepClipTitleOnTop = p.getBoolean("keepClipTitleOnTop", false),
             showEmojis = p.getBoolean("showEmojis", false),
             autoBRoll = p.getBoolean("autoBRoll", false),
@@ -115,7 +115,7 @@ object EditDefaultsStore {
             musicLevel = p.getString("musicLevel", "medium") ?: "medium",
             addSfx = p.getBoolean("addSfx", false),
             reactionOnBigMoment = p.getBoolean("reactionOnBigMoment", false),
-            reactionEmoji = p.getString("reactionEmoji", "🔥") ?: "🔥",
+            reactionEmoji = p.getString("reactionEmoji", "") ?: "",
             replayOpener = p.getBoolean("replayOpener", true),
             voiceBoostLevel = p.getString("voiceBoostLevel", "off") ?: "off"
         )

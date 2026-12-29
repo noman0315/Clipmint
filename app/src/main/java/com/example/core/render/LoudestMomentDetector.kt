@@ -22,13 +22,85 @@ object LoudestMomentDetector {
     private const val WINDOW_SECONDS = 2.0
     private const val OPENING_THRESHOLD_SECONDS = 2.5
 
+    /**
+     * Finds moments where the audio suddenly jumps (laughter, shouting, punchlines)
+     * relative to the clip's median loudness so Single Speaker zooms only trigger on real energy.
+     */
+    fun findAudioSpikeWindows(
+        sourceFile: File,
+        startSeconds: Double,
+        durationSeconds: Double,
+        maxWindows: Int = 3
+    ): List<TimeWindow> {
+        if (!sourceFile.exists() || durationSeconds <= 5.0) return emptyList()
+        val rms = computeRmsBuckets(sourceFile, startSeconds, durationSeconds) ?: return emptyList()
+        val nonZero = rms.filter { it > 0.002 }.sorted()
+        if (nonZero.size < 4) return emptyList()
+        val median = nonZero[nonZero.size / 2]
+        val spikeThreshold = maxOf(0.06, median * 1.9)
+
+        val candidates = mutableListOf<Pair<Double, Double>>() // (timeSec, rms)
+        for (i in rms.indices) {
+            val t = i * BUCKET_SECONDS
+            if (t < 1.5 || t > durationSeconds - 2.0) continue
+            val valRms = rms[i]
+            val prevRms = if (i > 0) rms[i - 1] else median
+            if (valRms >= spikeThreshold && valRms >= prevRms * 1.25) {
+                candidates.add(t to valRms)
+            }
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        // Pick strongest spikes spaced at least 5.0s apart so zoom feels natural, never jumpy
+        val picked = mutableListOf<TimeWindow>()
+        for ((t, _) in candidates.sortedByDescending { it.second }) {
+            if (picked.any { kotlin.math.abs(it.startSec - t) < 5.0 }) continue
+            val winStart = (t - 0.15).coerceAtLeast(1.0)
+            val winEnd = (winStart + 2.0).coerceAtMost(durationSeconds)
+            if (winEnd - winStart >= 1.2) {
+                picked.add(TimeWindow(winStart, winEnd))
+            }
+            if (picked.size >= maxWindows) break
+        }
+        return picked.sortedBy { it.startSec }
+    }
+
     fun findLoudestMoment(
         sourceFile: File,
         startSeconds: Double,
         durationSeconds: Double
     ): LoudestMoment? {
         if (!sourceFile.exists() || durationSeconds <= 3.0) return null
+        val rms = computeRmsBuckets(sourceFile, startSeconds, durationSeconds) ?: return null
+        val bucketCount = rms.size
 
+        val winBuckets = (WINDOW_SECONDS / BUCKET_SECONDS).toInt().coerceAtLeast(1)
+        val maxStartBucket = (bucketCount - winBuckets).coerceAtLeast(0)
+        var bestBucket = 0
+        var bestEnergy = -1.0
+        for (b in 0..maxStartBucket) {
+            var sum = 0.0
+            for (k in 0 until minOf(winBuckets, bucketCount - b)) {
+                sum += rms[b + k]
+            }
+            if (sum > bestEnergy) {
+                bestEnergy = sum
+                bestBucket = b
+            }
+        }
+        val offsetSec = (bestBucket * BUCKET_SECONDS)
+            .coerceIn(0.0, (durationSeconds - WINDOW_SECONDS).coerceAtLeast(0.0))
+        return LoudestMoment(
+            offsetSeconds = offsetSec,
+            alreadyOpensOnIt = offsetSec <= OPENING_THRESHOLD_SECONDS
+        )
+    }
+
+    private fun computeRmsBuckets(
+        sourceFile: File,
+        startSeconds: Double,
+        durationSeconds: Double
+    ): DoubleArray? {
         val bucketCount = ceil(durationSeconds / BUCKET_SECONDS).toInt().coerceAtLeast(1)
         val sumSq = DoubleArray(bucketCount)
         val sampleCount = LongArray(bucketCount)
@@ -125,28 +197,7 @@ object LoudestMomentDetector {
             val rms = DoubleArray(bucketCount) { i ->
                 if (sampleCount[i] > 0) sqrt(sumSq[i] / sampleCount[i]) else 0.0
             }
-            if (rms.all { it <= 0.0001 }) return null
-
-            val winBuckets = (WINDOW_SECONDS / BUCKET_SECONDS).toInt().coerceAtLeast(1)
-            val maxStartBucket = (bucketCount - winBuckets).coerceAtLeast(0)
-            var bestBucket = 0
-            var bestEnergy = -1.0
-            for (b in 0..maxStartBucket) {
-                var sum = 0.0
-                for (k in 0 until minOf(winBuckets, bucketCount - b)) {
-                    sum += rms[b + k]
-                }
-                if (sum > bestEnergy) {
-                    bestEnergy = sum
-                    bestBucket = b
-                }
-            }
-            val offsetSec = (bestBucket * BUCKET_SECONDS)
-                .coerceIn(0.0, (durationSeconds - WINDOW_SECONDS).coerceAtLeast(0.0))
-            LoudestMoment(
-                offsetSeconds = offsetSec,
-                alreadyOpensOnIt = offsetSec <= OPENING_THRESHOLD_SECONDS
-            )
+            if (rms.all { it <= 0.0001 }) null else rms
         } catch (_: Throwable) {
             null
         } finally {

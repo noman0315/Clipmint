@@ -426,7 +426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                         // Slice words to this clip only to avoid passing thousands of words into FFmpeg/ASS
                         val clipWords = transcript.words.filter { w ->
-                            w.end >= (clip.startSeconds - 1.0) && w.start <= (clip.endSeconds + 1.0)
+                            w.end >= (clip.startSeconds - 1.0) && w.start <= (clip.endSeconds + 3.5)
                         }
 
                         val renderRes = ClipRenderer.renderClip(
@@ -814,7 +814,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val words = if (transcriptFile.exists()) {
                         try {
                             TranscriptJsonCodec.fromJson(transcriptFile.readText()).words.filter { w ->
-                                w.end >= (clip.startSeconds - 1.0) && w.start <= (clip.endSeconds + 1.0)
+                                w.end >= (clip.startSeconds - 1.0) && w.start <= (clip.endSeconds + 3.5)
                             }
                         } catch (_: Exception) {
                             emptyList()
@@ -1291,7 +1291,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val words = if (transcriptFile.exists()) {
                     try {
                         TranscriptJsonCodec.fromJson(transcriptFile.readText()).words.filter { w ->
-                            w.end >= (clip.startSeconds - 1.0) && w.start <= (clip.endSeconds + 1.0)
+                            w.end >= (clip.startSeconds - 1.0) && w.start <= (clip.endSeconds + 3.5)
                         }
                     } catch (_: Exception) {
                         emptyList()
@@ -1318,7 +1318,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         captionSize = opts.captionSize,
                         captionPlacement = opts.captionPlacement,
                         words = words,
-                        layoutMode = if (opts.layoutMode == "auto") clip.layout else opts.layoutMode,
+                        layoutMode = opts.layoutMode.ifBlank { "auto" },
                         encoderMode = settings.value.videoEncoder,
                         editOptions = opts,
                         languageCode = opts.languageCode,

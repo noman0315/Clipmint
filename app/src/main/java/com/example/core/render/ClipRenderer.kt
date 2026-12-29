@@ -104,7 +104,17 @@ object ClipRenderer {
             val effStart = (opts.trimStartSeconds ?: request.startSeconds)
                 .coerceIn(0.0, if (sourceDuration > 1.5) sourceDuration - 1.0 else 0.0)
             val rawRequestedEnd = (opts.trimEndSeconds ?: request.endSeconds).coerceAtLeast(effStart + 1.0)
-            val effEnd = rawRequestedEnd.coerceAtMost(safeMaxDur).coerceAtLeast(effStart + 0.8)
+            // Snap automatic clip endings to a completed sentence (+2.0s lookahead, else step back, never mid-word)
+            val effEnd = if (opts.trimEndSeconds == null && request.words.isNotEmpty()) {
+                ClipBoundarySnapper.snapEndToSentence(
+                    words = request.words,
+                    clipStartSeconds = effStart,
+                    requestedEndSeconds = rawRequestedEnd,
+                    sourceDurationSeconds = safeMaxDur
+                ).coerceIn(effStart + 0.8, safeMaxDur)
+            } else {
+                rawRequestedEnd.coerceAtMost(safeMaxDur).coerceAtLeast(effStart + 0.8)
+            }
             val rawDuration = (effEnd - effStart).coerceAtLeast(0.8)
             val sourceHasAudio = !opts.removeAudio && hasAudioStream(request.sourceVideo)
             val effAspect = opts.aspectRatio.ifBlank { request.aspectRatio }
@@ -145,7 +155,7 @@ object ClipRenderer {
                     coolRenderMode = request.coolRenderMode
                 )
             } else {
-                onProgress(5, "Analyzing framing (${renderThreads} core(s) cap)...")
+                onProgress(5, "Detecting layout (6 frames • ${renderThreads} core cap)...")
                 FaceLayoutAnalyzer.analyzeClipLayout(
                     sourceFile = request.sourceVideo,
                     startSeconds = effStart,
@@ -153,11 +163,16 @@ object ClipRenderer {
                     requestedMode = effLayout,
                     outputAspectRatio = effAspect,
                     hasCustomWebcamBox = hasCustomWebcamBox,
-                    maxSamples = if (request.coolRenderMode) 4 else 6
+                    maxSamples = 6
                 )
             }
 
             val layoutPlan = when {
+                effLayout == "grid" -> baseLayout.copy(
+                    layoutMode = "grid",
+                    webcamBoxNorm = null,
+                    reframeTrack = emptyList()
+                )
                 effLayout == "stacked" && hasCustomWebcamBox -> {
                     val wbW = opts.webcamBoxWidth.coerceIn(0.12f, 0.90f)
                     val wbH = opts.webcamBoxHeight.coerceIn(0.12f, 0.90f)
@@ -193,32 +208,60 @@ object ClipRenderer {
             val keptSegments = if (cutsActive) candidateSegments else emptyList()
             val effectiveDuration = if (cutsActive) cutTotalDuration.coerceAtLeast(1.0) else rawDuration
 
-            val autoPunchIns = if (opts.punchIns) {
-                AutoEditPlanner.buildPunchInWindowsForWords(
-                    words = request.words,
-                    clipStartSeconds = effStart,
-                    clipDurationSeconds = rawDuration,
-                    effectiveDuration = effectiveDuration,
-                    keptSegments = if (cutsActive) keptSegments else null
+            // Zoom rules strictly per layout:
+            //   - Grid / Call, Gameplay + Facecam, Gameplay Only: NO auto zoom (frame stays 100% locked).
+            //   - Single Speaker (reframe / facetrack): zoom ONLY on sudden loud moments or laughter.
+            val isSingleSpeaker = layoutPlan.layoutMode == "reframe" || layoutPlan.layoutMode == "facetrack"
+            val isGridLayout = layoutPlan.layoutMode == "grid"
+            val autoPunchIns = if (opts.punchIns && isSingleSpeaker && sourceHasAudio) {
+                onProgress(9, "Scanning audio spikes for smooth zoom...")
+                val rawSpikes = LoudestMomentDetector.findAudioSpikeWindows(
+                    sourceFile = request.sourceVideo,
+                    startSeconds = effStart,
+                    durationSeconds = rawDuration
                 )
+                if (cutsActive) {
+                    rawSpikes.mapNotNull { win ->
+                        var acc = 0.0
+                        var mappedStart: Double? = null
+                        var mappedEnd: Double? = null
+                        for (seg in keptSegments) {
+                            if (mappedStart == null && win.startSec in seg.startSec..seg.endSec) {
+                                mappedStart = acc + (win.startSec - seg.startSec)
+                            }
+                            if (win.endSec in seg.startSec..seg.endSec) {
+                                mappedEnd = acc + (win.endSec - seg.startSec)
+                            }
+                            acc += (seg.endSec - seg.startSec)
+                        }
+                        val ms = mappedStart ?: return@mapNotNull null
+                        val me = (mappedEnd ?: (ms + 1.8)).coerceAtMost(effectiveDuration)
+                        if (me - ms >= 1.0) TimeWindow(ms, me) else null
+                    }
+                } else rawSpikes
             } else emptyList()
-            val manualZoomWindows = opts.customZoomTimes
-                .map { t -> t.coerceIn(0.0, (effectiveDuration - 0.6).coerceAtLeast(0.0)) }
-                .distinct()
-                .sorted()
-                .map { start -> TimeWindow(start, (start + 2.2).coerceAtMost(effectiveDuration)) }
+            val manualZoomWindows = if (isGridLayout) {
+                emptyList()
+            } else {
+                opts.customZoomTimes
+                    .map { t -> t.coerceIn(0.0, (effectiveDuration - 0.6).coerceAtLeast(0.0)) }
+                    .distinct()
+                    .sorted()
+                    .map { start -> TimeWindow(start, (start + 2.2).coerceAtMost(effectiveDuration)) }
+            }
             val punchInWindows = (autoPunchIns + manualZoomWindows).sortedBy { it.startSec }
 
-            val needsLoudestScan = sourceHasAudio && (opts.replayOpener || opts.reactionOnBigMoment)
+            val needsLoudestScan = sourceHasAudio && opts.replayOpener && !isGridLayout
             val loudestMoment = if (needsLoudestScan) {
                 onProgress(10, "Finding loudest moment...")
                 LoudestMomentDetector.findLoudestMoment(request.sourceVideo, effStart, rawDuration)
             } else null
 
-            // Start each clip with its loudest 2s moment; skip if clip already opens on it.
+            // Start each clip with its loudest 2s moment; skip on Grid calls or if clip already opens on it.
             // Keep openerPeakStart on the RAW clip timeline (0..rawDuration) so the separate
             // demuxer-seeked FFmpeg input seeks accurately even when pause/filler cuts are active.
             val useReplayOpener = opts.replayOpener &&
+                !isGridLayout &&
                 sourceHasAudio &&
                 rawDuration > 6.0 &&
                 effectiveDuration > 5.0 &&
@@ -229,7 +272,7 @@ object ClipRenderer {
             } else 0.0
             val openerOffsetSec = if (useReplayOpener) OPENER_DURATION_SEC else 0.0
 
-            val hasEmojiHit = opts.showEmojis && request.words.any { AutoEditPlanner.emojiForWord(it.word) != null }
+            val hasEmojiHit = false
             val sfxCues = if (opts.addSfx && sourceHasAudio) {
                 AutoEditPlanner.buildSfxCues(effectiveDuration, punchInWindows, useReplayOpener, hasEmojiHit)
             } else emptyList()
@@ -241,86 +284,70 @@ object ClipRenderer {
                     ?: MediaLibraryManager.listMusicTracks(context).firstOrNull()
             } else null
 
-            // Never use stock B-roll on stream videos (explicit kind or stacked face+game layout)
-            val isStream = opts.isStreamContent || layoutPlan.layoutMode == "stacked"
+            // Never use stock B-roll on stream or grid-call videos
+            val isStream = opts.isStreamContent || layoutPlan.layoutMode == "stacked" || isGridLayout
             val effectiveBRollFile = if (!isStream && !opts.bRollPath.isNullOrBlank()) {
                 File(opts.bRollPath).takeIf { it.exists() }
             } else null
 
-            // Reaction on the big moment (strictly off when flag is false and no manual reaction image)
-            val reactionImageFile = if (opts.reactionOnBigMoment || !opts.reactionImagePath.isNullOrBlank()) {
-                opts.reactionImagePath?.let { File(it) }?.takeIf { it.exists() }
-            } else null
-            val activeReactionEmoji = when {
-                !opts.reactionOnBigMoment -> ""
-                reactionImageFile != null -> ""
-                else -> opts.reactionEmoji.ifBlank { "🔥" }
-            }
+            // Emojis & reaction badges on faces are completely disabled per quality spec
+            val reactionImageFile: File? = null
+            val activeReactionEmoji = ""
             val bigMomentStartSec = (loudestMoment?.offsetSeconds ?: (effectiveDuration * 0.45))
                 .coerceIn(0.0, (effectiveDuration - 1.5).coerceAtLeast(0.0))
-            val reactionDurationSec: Double? = if (opts.reactionOnBigMoment) 2.2 else null
+            val reactionDurationSec: Double? = null
 
-            // Hook line & persistent title strictly honor their ON/OFF switches
-            val resolvedHookLine = if (opts.showHookLine) {
-                opts.hookLine.ifBlank { request.hookLine.orEmpty() }.ifBlank { request.title.take(60) }
-            } else null
-            val resolvedPersistentTitle = if (opts.showPersistentTitle) {
-                opts.persistentTitle.ifBlank { request.persistentTitle.orEmpty() }.ifBlank { request.title.take(90) }
-            } else null
+            // Single caption track ONLY: disable secondary top hook/title/custom-text caption tracks
+            val resolvedHookLine: String? = null
+            val resolvedPersistentTitle: String? = null
 
             val voiceBoostFilter = if (sourceHasAudio) voiceBoostFilterForLevel(opts.voiceBoostLevel) else null
-            val resolvedCustomText = opts.customTextOverlay.trim().take(100).takeIf { it.isNotBlank() }
+            val resolvedCustomText: String? = null
             val logoFile = opts.logoPath?.let { File(it) }?.takeIf { it.exists() }
 
             val appliedExtras = buildList {
+                add(FaceLayoutAnalyzer.displayLabelForMode(layoutPlan.layoutMode))
                 if (opts.removeAudio) add("Muted")
                 if (voiceBoostFilter != null) add("Voice boost (${opts.voiceBoostLevel})")
                 if (cutsActive) add(if (opts.cutFillers) "Pause/filler cut" else "Pause cut")
-                if (punchInWindows.isNotEmpty()) add("Punch-ins")
+                if (punchInWindows.isNotEmpty()) add("Spike zoom")
                 if (useReplayOpener) add("Loudest opener")
-                if (opts.showEmojis) add("Emoji")
                 if (sfxCues.isNotEmpty()) add("SFX")
                 if (logoFile != null) add("Logo")
                 if (musicFile != null) add("Music (${opts.musicLevel})")
-                if (reactionImageFile != null) add("Reaction img")
-                if (activeReactionEmoji.isNotBlank()) add("Reaction")
                 if (effectiveBRollFile != null) add("B-roll")
-                if (resolvedCustomText != null) add("Text")
             }
 
-            val wantsCaptions = (effPreset != "off" && request.words.isNotEmpty()) ||
-                !resolvedHookLine.isNullOrBlank() ||
-                !resolvedPersistentTitle.isNullOrBlank() ||
-                !resolvedCustomText.isNullOrBlank() ||
-                activeReactionEmoji.isNotBlank()
+            val wantsCaptions = effPreset != "off" && request.words.isNotEmpty()
             val canBurnAss = selfTest.canUseFfmpegCaptions
             val assFile = if (wantsCaptions) {
                 val isAutoPlacement = kotlin.math.abs(opts.captionPlacement - ClipEditOptions.PLACEMENT_AUTO) < 0.02
                 val placement = when {
+                    layoutPlan.layoutMode == "grid" -> 0.81
                     isAutoPlacement && layoutPlan.layoutMode == "stacked" -> 0.52
                     isAutoPlacement -> ClipEditOptions.PLACEMENT_BOTTOM
                     else -> opts.captionPlacement
                 }
                 val assContent = AssCaptionGenerator.generateAss(
-                    words = if (effPreset == "off") emptyList() else request.words,
+                    words = request.words,
                     clipStartSeconds = effStart,
                     clipDurationSeconds = rawDuration,
                     width = outW,
                     height = outH,
-                    presetId = if (effPreset == "off") "bold" else effPreset,
+                    presetId = effPreset,
                     sizeId = effSize,
                     placementFraction = placement,
                     activeColorOverride = opts.spokenWordColor.takeIf { it.isNotBlank() },
                     primaryColorOverride = opts.otherWordsColor.takeIf { it.isNotBlank() },
                     fontNameOverride = opts.captionFont.takeIf { it.isNotBlank() },
-                    hookLine = resolvedHookLine,
-                    persistentTitle = resolvedPersistentTitle,
-                    customTextOverlay = resolvedCustomText,
-                    emojiEnabled = opts.showEmojis,
+                    hookLine = null,
+                    persistentTitle = null,
+                    customTextOverlay = null,
+                    emojiEnabled = false,
                     wordOverrides = opts.wordOverrides,
-                    reactionEmoji = activeReactionEmoji,
+                    reactionEmoji = "",
                     reactionStartSec = bigMomentStartSec,
-                    reactionDurationSec = reactionDurationSec,
+                    reactionDurationSec = null,
                     timeOffsetSec = openerOffsetSec,
                     keptSegments = if (cutsActive) keptSegments else null,
                     languageCode = opts.languageCode.ifBlank { request.languageCode }.takeIf { it.isNotBlank() }
@@ -865,30 +892,45 @@ object ClipRenderer {
         staticCropCenterX: Float,
         suffix: String
     ) {
-        if (layoutPlan.layoutMode == "stacked" && layoutPlan.webcamBoxNorm != null) {
-            val topH = (outH * 0.44).roundToInt().let { if (it % 2 == 0) it else it + 1 }
-            val botH = outH - topH
-            val wb = layoutPlan.webcamBoxNorm
-            val topL = "vtop$suffix"
-            val botL = "vbot$suffix"
-            val camL = "cam$suffix"
-            val gameL = "game$suffix"
-            filters.add("[$vInLabel]split=2[$topL][$botL]")
-            filters.add(
-                "[$topL]crop=trunc(iw*${fmt(wb.width.toDouble())}/2)*2:trunc(ih*${fmt(wb.height.toDouble())}/2)*2:" +
-                    "trunc(iw*${fmt(wb.left.toDouble())}/2)*2:trunc(ih*${fmt(wb.top.toDouble())}/2)*2," +
-                    "scale=$outW:$topH:force_original_aspect_ratio=increase,crop=$outW:$topH,setsar=1,format=yuv420p[$camL]"
-            )
-            filters.add("[$botL]${buildGameCropFilter(wb, outW, botH, gameL)}")
-            filters.add("[$camL][$gameL]vstack=inputs=2,setsar=1,format=yuv420p[$vOutLabel]")
-        } else {
-            val cropFilter = AutoReframePlanner.buildCropFilter(
-                outW = outW,
-                outH = outH,
-                cropCenterXFraction = staticCropCenterX,
-                reframeTrack = activeTrack
-            )
-            filters.add("[$vInLabel]scale=$outW:$outH:force_original_aspect_ratio=increase,$cropFilter,setsar=1,format=yuv420p[$vOutLabel]")
+        when {
+            layoutPlan.layoutMode == "grid" -> {
+                val bgL = "vbg_src$suffix"
+                val fgL = "vfg_src$suffix"
+                val blurL = "vbg$suffix"
+                val fitL = "vfg$suffix"
+                val bgW = 180
+                val bgH = ((bgW * outH) / outW.coerceAtLeast(1)).coerceAtLeast(100).let { if (it % 2 == 0) it else it + 1 }
+                filters.add("[$vInLabel]split=2[$bgL][$fgL]")
+                filters.add("[$bgL]scale=$bgW:$bgH:force_original_aspect_ratio=increase,crop=$bgW:$bgH,boxblur=8:2,scale=$outW:$outH:flags=fast_bilinear,setsar=1,format=yuv420p[$blurL]")
+                filters.add("[$fgL]scale=$outW:$outH:force_original_aspect_ratio=decrease,setsar=1,format=yuv420p[$fitL]")
+                filters.add("[$blurL][$fitL]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[$vOutLabel]")
+            }
+            layoutPlan.layoutMode == "stacked" && layoutPlan.webcamBoxNorm != null -> {
+                val topH = (outH * 0.44).roundToInt().let { if (it % 2 == 0) it else it + 1 }
+                val botH = outH - topH
+                val wb = layoutPlan.webcamBoxNorm
+                val topL = "vtop$suffix"
+                val botL = "vbot$suffix"
+                val camL = "cam$suffix"
+                val gameL = "game$suffix"
+                filters.add("[$vInLabel]split=2[$topL][$botL]")
+                filters.add(
+                    "[$topL]crop=trunc(iw*${fmt(wb.width.toDouble())}/2)*2:trunc(ih*${fmt(wb.height.toDouble())}/2)*2:" +
+                        "trunc(iw*${fmt(wb.left.toDouble())}/2)*2:trunc(ih*${fmt(wb.top.toDouble())}/2)*2," +
+                        "scale=$outW:$topH:force_original_aspect_ratio=increase,crop=$outW:$topH,setsar=1,format=yuv420p[$camL]"
+                )
+                filters.add("[$botL]${buildGameCropFilter(wb, outW, botH, gameL)}")
+                filters.add("[$camL][$gameL]vstack=inputs=2,setsar=1,format=yuv420p[$vOutLabel]")
+            }
+            else -> {
+                val cropFilter = AutoReframePlanner.buildCropFilter(
+                    outW = outW,
+                    outH = outH,
+                    cropCenterXFraction = staticCropCenterX,
+                    reframeTrack = activeTrack
+                )
+                filters.add("[$vInLabel]scale=$outW:$outH:force_original_aspect_ratio=increase,$cropFilter,setsar=1,format=yuv420p[$vOutLabel]")
+            }
         }
     }
 
@@ -908,6 +950,38 @@ object ClipRenderer {
         renderThreads: Int = 2
     ): List<String> {
         val vfChain = mutableListOf<String>()
+
+        if (layoutPlan.layoutMode == "grid") {
+            val bgW = 180
+            val bgH = ((bgW * outH) / outW.coerceAtLeast(1)).coerceAtLeast(100).let { if (it % 2 == 0) it else it + 1 }
+            val subSuffix = if (assFile != null) ",${CaptionFontManager.buildSubtitlesFilter(assFile, fontsDir)}" else ""
+            val filterComplex =
+                "[0:v]split=2[vbg_src][vfg_src];" +
+                    "[vbg_src]scale=$bgW:$bgH:force_original_aspect_ratio=increase,crop=$bgW:$bgH,boxblur=8:2,scale=$outW:$outH:flags=fast_bilinear,setsar=1,format=yuv420p[vbg];" +
+                    "[vfg_src]scale=$outW:$outH:force_original_aspect_ratio=decrease,setsar=1,format=yuv420p[vfg];" +
+                    "[vbg][vfg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p$subSuffix[vout]"
+
+            return buildList {
+                add("-nostdin")
+                add("-y")
+                addAll(ThermalGuard.buildThreadArgs(renderThreads))
+                addAll(listOf("-ss", fmt(startSeconds), "-t", fmt(durationSeconds)))
+                addAll(listOf("-i", sourceFile.absolutePath))
+                addAll(listOf("-filter_complex", filterComplex, "-map", "[vout]", "-map", "0:a?"))
+                addAll(listOf("-c:v", encoder))
+                addAll(ThermalGuard.buildEncoderSafetyArgs(encoder, renderThreads))
+                if (stripAudio) {
+                    add("-an")
+                } else {
+                    if (!voiceBoostFilter.isNullOrBlank()) {
+                        addAll(listOf("-af", voiceBoostFilter))
+                    }
+                    addAll(listOf("-c:a", "aac", "-b:a", "128k"))
+                }
+                addAll(listOf("-movflags", "+faststart"))
+                add(outFile.absolutePath)
+            }
+        }
 
         if (layoutPlan.layoutMode == "stacked" && layoutPlan.webcamBoxNorm != null) {
             val topH = (outH * 0.44).roundToInt().let { if (it % 2 == 0) it else it + 1 }

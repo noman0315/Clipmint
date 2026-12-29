@@ -164,7 +164,8 @@ fun CreatePreviewCard(
     val isWideOutput = remember(effectiveAspectRatio) {
         FaceLayoutAnalyzer.isWideOutputAspect(effectiveAspectRatio)
     }
-    val isSplitScreen = !captionsOnly && !isWideOutput && (
+    val isGridLayout = !captionsOnly && !isWideOutput && editDefaults.layoutMode == "grid"
+    val isSplitScreen = !captionsOnly && !isWideOutput && !isGridLayout && (
         editDefaults.layoutMode == "stacked" ||
             (editDefaults.layoutMode == "auto" && isStream)
         )
@@ -242,11 +243,12 @@ fun CreatePreviewCard(
         }
         parts.add(
             when {
-                isSplitScreen -> "Split screen"
-                editDefaults.layoutMode == "reframe" -> "Auto reframe"
-                editDefaults.layoutMode == "facetrack" -> "Face track"
-                editDefaults.layoutMode == "center" -> "Center crop"
-                else -> "Auto frame"
+                isGridLayout -> FaceLayoutAnalyzer.displayLabelForMode("grid")
+                isSplitScreen -> FaceLayoutAnalyzer.displayLabelForMode("stacked")
+                editDefaults.layoutMode == "reframe" || editDefaults.layoutMode == "facetrack" ->
+                    FaceLayoutAnalyzer.displayLabelForMode("reframe")
+                editDefaults.layoutMode == "center" -> FaceLayoutAnalyzer.displayLabelForMode("center")
+                else -> "Auto (4 smart layouts)"
             }
         )
         buildString {
@@ -254,15 +256,13 @@ fun CreatePreviewCard(
             val extras = mutableListOf<String>()
             if (!captionsOnly) {
                 if (editDefaults.cutPausesAndFillers) extras.add("cut pauses")
-                if (editDefaults.punchIns) extras.add("punch-ins")
-                if (editDefaults.showHookLine) extras.add("hook")
-                if (editDefaults.keepClipTitleOnTop) extras.add("title")
-                if (editDefaults.showEmojis) extras.add("emoji")
-                if (editDefaults.autoBRoll && !isStream && hasStockKeys) extras.add("B-roll")
+                if (editDefaults.punchIns && !isGridLayout && !isSplitScreen && editDefaults.layoutMode != "center") {
+                    extras.add("spike zoom")
+                }
+                if (editDefaults.autoBRoll && !isStream && !isGridLayout && hasStockKeys) extras.add("B-roll")
                 if (editDefaults.musicEnabled) extras.add("music (${editDefaults.musicLevel})")
                 if (editDefaults.addSfx) extras.add("SFX")
-                if (editDefaults.reactionOnBigMoment) extras.add("reaction ${editDefaults.reactionEmoji}")
-                if (editDefaults.replayOpener) extras.add("loudest opener")
+                if (editDefaults.replayOpener && !isGridLayout) extras.add("loudest opener")
             }
             if (editDefaults.voiceBoostLevel != "off") extras.add("voice boost (${editDefaults.voiceBoostLevel})")
             if (isRtlLang) extras.add("RTL Noto Naskh Arabic")
@@ -362,8 +362,55 @@ fun CreatePreviewCard(
                     val heightPx = with(density) { maxHeight.toPx() }
                     val shortSidePx = minOf(widthPx, heightPx).coerceAtLeast(100f)
 
-                    // Background areas: Split screen vs Single frame
-                    if (isSplitScreen) {
+                    // Background areas: Grid blur-fill vs Split screen vs Single frame
+                    if (isGridLayout) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xFF282E3A), Color(0xFF1A1F28), Color(0xFF282E3A))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .background(Color(0xFF0E1014))
+                                    .padding(3.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                repeat(3) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        repeat(3) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight()
+                                                    .background(Color(0xFF2E3544), RoundedCornerShape(2.dp))
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "Blur fill • full grid kept",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                            )
+                        }
+                    } else if (isSplitScreen) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             // Top creator cam area
                             Box(
@@ -388,7 +435,7 @@ fun CreatePreviewCard(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = "Creator cam",
+                                        text = "Facecam (locked)",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = Color(0xFFEAE4F5)
@@ -424,7 +471,7 @@ fun CreatePreviewCard(
                                         modifier = Modifier.size(22.dp)
                                     )
                                     Text(
-                                        text = "Gameplay / screen",
+                                        text = "Gameplay (locked)",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = Color(0xFFD6E9F8)
@@ -453,10 +500,9 @@ fun CreatePreviewCard(
                                 )
                                 Text(
                                     text = when (editDefaults.layoutMode) {
-                                        "reframe" -> "Auto reframe"
-                                        "facetrack" -> "Face track"
-                                        "center" -> "Center crop"
-                                        else -> "Auto frame"
+                                        "reframe", "facetrack" -> FaceLayoutAnalyzer.displayLabelForMode("reframe")
+                                        "center" -> FaceLayoutAnalyzer.displayLabelForMode("center")
+                                        else -> "Auto (4 smart layouts)"
                                     },
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
@@ -466,42 +512,7 @@ fun CreatePreviewCard(
                         }
                     }
 
-                    // Persistent title or Hook line overlay at top
-                    if (editDefaults.keepClipTitleOnTop) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 8.dp, start = 10.dp, end = 10.dp)
-                                .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "Clip title stays here",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    } else if (editDefaults.showHookLine) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 8.dp, start = 10.dp, end = 10.dp)
-                                .background(Color(0xCCFF0033), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "HOOK LINE (first 2.6s)",
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    // Single caption track only: top hook/title overlay removed from rendered preview.
 
                     // Corner logo preview (only when enabled and file exists)
                     if (logoBitmap != null) {
@@ -530,18 +541,7 @@ fun CreatePreviewCard(
                         }
                     }
 
-                    // Reaction badge preview
-                    if (editDefaults.reactionOnBigMoment && editDefaults.reactionEmoji.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(8.dp)
-                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(text = editDefaults.reactionEmoji, fontSize = 13.sp)
-                        }
-                    }
+                    // Reaction emoji overlays disabled so faces stay clean.
 
                     // Sample caption preview
                     if (captionsVisible) {
@@ -578,12 +578,10 @@ fun CreatePreviewCard(
                                 if (preset.upperCase) "HITS" else "hits"
                             )
                         }
-                        val emojiSuffix = if (editDefaults.showEmojis) " 🔥" else ""
-
                         val annotated = buildAnnotatedString {
                             withStyle(SpanStyle(color = otherColor)) { append("$rawW1 ") }
                             withStyle(SpanStyle(color = spokenColor)) { append(rawW2) }
-                            withStyle(SpanStyle(color = otherColor)) { append(" $rawW3$emojiSuffix") }
+                            withStyle(SpanStyle(color = otherColor)) { append(" $rawW3") }
                         }
 
                         Box(

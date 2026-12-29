@@ -1208,23 +1208,24 @@ fun CreateScreen(
                 ) {
                     listOf(
                         "auto" to "Auto",
-                        "reframe" to "Auto reframe",
-                        "stacked" to "Split screen",
-                        "facetrack" to "Face track",
-                        "center" to "Center"
+                        "stacked" to "Gameplay + Facecam",
+                        "grid" to "Grid",
+                        "reframe" to "Single Speaker",
+                        "center" to "Gameplay Only"
                     ).forEach { (id, label) ->
+                        val isSelected = selectedLayoutMode == id || (id == "reframe" && selectedLayoutMode == "facetrack")
                         ClipMintPillChip(
-                            selected = selectedLayoutMode == id,
+                            selected = isSelected,
                             onClick = { updateEdit(editDefaults.copy(layoutMode = id)) },
                             label = { Text(label) },
                             modifier = Modifier.testTag("create_layout_$id")
                         )
                     }
                 }
-                if (selectedLayoutMode == "reframe") {
+                if (selectedLayoutMode == "reframe" || selectedLayoutMode == "facetrack") {
                     val activeProfile = ReframeProfile.fromId(editDefaults.reframeProfile)
                     Text(
-                        text = "Auto reframe style (single person)",
+                        text = "Single Speaker tracking style",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1235,24 +1236,24 @@ fun CreateScreen(
                         ReframeProfile.entries.forEach { profile ->
                             ClipMintPillChip(
                                 selected = activeProfile == profile,
-                                onClick = { updateEdit(editDefaults.copy(reframeProfile = profile.id)) },
+                                onClick = { updateEdit(editDefaults.copy(layoutMode = "reframe", reframeProfile = profile.id)) },
                                 label = { Text(profile.label) },
                                 modifier = Modifier.testTag("create_reframe_${profile.id}")
                             )
                         }
                     }
                     Text(
-                        text = activeProfile.description,
+                        text = "${activeProfile.description} Zoom only triggers on loud moments or laughter.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
                     Text(
                         text = when (selectedLayoutMode) {
-                            "stacked" -> "Checks for a creator face on the PC screen. If detected, face stays on top and only the remaining game/PC screen (excluding the cam) stays on bottom in 9:16; otherwise falls back to center."
-                            "auto" -> "Automatically uses split screen (face top, remaining screen excluding cam on bottom) when a creator/webcam face is detected."
-                            "facetrack" -> "Keeps the detected speaker face centered inside the frame (static average crop)."
-                            else -> "Center-crops the video cleanly to the chosen aspect ratio."
+                            "stacked" -> "Facecam stays on top and gameplay on bottom. Both crops lock once for the whole clip with zero jumping or auto zoom."
+                            "grid" -> "Keeps the full video call / tile grid intact inside 9:16 with blurred top & bottom fill. Face tracking and auto zoom stay OFF."
+                            "auto" -> "Samples 6 frames once per clip (start, middle, end) to auto-pick Gameplay + Facecam, Grid / Call, Single Speaker, or Gameplay Only."
+                            else -> "Center-crops gameplay/screen cleanly to 9:16 with bottom captions and zero tracking or zoom."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1272,40 +1273,20 @@ fun CreateScreen(
                     onCheckedChange = { updateEdit(editDefaults.copy(cutPausesAndFillers = it)) }
                 )
 
-                // 2. Punch in on emphasised lines (default ON)
+                // 2. Zoom only on loud spikes / laughter (Single Speaker only)
                 CreateEditToggleRow(
-                    title = "Punch in on emphasised lines",
-                    subtitle = "Subtle zoom on key lines",
+                    title = "Zoom on loud moments & laughter",
+                    subtitle = "Single Speaker only — OFF for Grid, Gameplay + Facecam, and Gameplay Only",
                     checked = editDefaults.punchIns,
                     testTag = "create_toggle_punch_ins",
                     onCheckedChange = { updateEdit(editDefaults.copy(punchIns = it)) }
                 )
 
-                // 3. Show hook line over the first seconds (default ON)
-                CreateEditToggleRow(
-                    title = "Show hook line over the first seconds",
-                    subtitle = "Displays the clip hook for ~2.6s at the start",
-                    checked = editDefaults.showHookLine,
-                    testTag = "create_toggle_hook_line",
-                    onCheckedChange = { updateEdit(editDefaults.copy(showHookLine = it)) }
-                )
-
-                // 4. Keep clip title on top the whole time (default OFF)
-                CreateEditToggleRow(
-                    title = "Keep clip title on top the whole time",
-                    subtitle = "Pins the clip title across the full clip",
-                    checked = editDefaults.keepClipTitleOnTop,
-                    testTag = "create_toggle_persistent_title",
-                    onCheckedChange = { updateEdit(editDefaults.copy(keepClipTitleOnTop = it)) }
-                )
-
-                // 5. Emoji on key words (default OFF)
-                CreateEditToggleRow(
-                    title = "Emoji on key words",
-                    subtitle = "Adds matching emojis next to key spoken words",
-                    checked = editDefaults.showEmojis,
-                    testTag = "create_auto_emojis_checkbox",
-                    onCheckedChange = { updateEdit(editDefaults.copy(showEmojis = it)) }
+                // Single caption track note (top hook/title & face emojis disabled cleanly)
+                Text(
+                    text = "Captions stay on one clean track (max 4 words, no non-spoken cues or duplicates). Emojis on faces are disabled.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 // 6. Stock B-roll, never on stream videos (default OFF; needs Pexels or Pixabay key)
@@ -1430,28 +1411,7 @@ fun CreateScreen(
                     onCheckedChange = { updateEdit(editDefaults.copy(addSfx = it)) }
                 )
 
-                // 10. Reaction on the big moment (default OFF)
-                CreateEditToggleRow(
-                    title = "Reaction on the big moment",
-                    subtitle = "Shows a reaction badge at the clip's peak",
-                    checked = editDefaults.reactionOnBigMoment,
-                    testTag = "create_toggle_reaction",
-                    onCheckedChange = { updateEdit(editDefaults.copy(reactionOnBigMoment = it)) }
-                )
-                if (editDefaults.reactionOnBigMoment) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        MediaLibraryManager.REACTION_PRESETS.filter { it.emoji.isNotEmpty() }.forEach { preset ->
-                            ClipMintPillChip(
-                                selected = editDefaults.reactionEmoji == preset.emoji,
-                                onClick = { updateEdit(editDefaults.copy(reactionEmoji = preset.emoji)) },
-                                label = { Text("${preset.emoji} ${preset.label}") }
-                            )
-                        }
-                    }
-                }
+                // Reaction emoji overlays are disabled so emojis never cover faces.
 
                 // 11. Start each clip with its loudest moment (default ON; skip if already opens on it)
                 CreateEditToggleRow(

@@ -323,33 +323,40 @@ fun ClipEditorCard(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
                             "auto" to "Auto",
-                            "reframe" to "Auto reframe",
-                            "facetrack" to "Face-track",
-                            "stacked" to "Split screen",
-                            "center" to "Center"
+                            "stacked" to "Gameplay + Facecam",
+                            "grid" to "Grid",
+                            "reframe" to "Single Speaker",
+                            "center" to "Gameplay Only"
                         ).forEach { (id, label) ->
+                            val isSelected = options.layoutMode == id || (id == "reframe" && options.layoutMode == "facetrack")
                             ClipMintPillChip(
-                                selected = options.layoutMode == id,
+                                selected = isSelected,
                                 onClick = { onOptionsChange(options.copy(layoutMode = id)) },
                                 label = { Text(label) }
                             )
                         }
                     }
 
-                    if (options.layoutMode == "reframe") {
+                    if (options.layoutMode == "grid") {
+                        Text(
+                            text = "Full grid is kept intact with blurred top & bottom fill. Face tracking and auto zoom are OFF.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (options.layoutMode == "reframe" || options.layoutMode == "facetrack") {
                         val activeProfile = com.example.core.render.ReframeProfile.fromId(options.reframeProfile)
-                        Text("Auto reframe style", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Single Speaker tracking style", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             com.example.core.render.ReframeProfile.entries.forEach { profile ->
                                 ClipMintPillChip(
                                     selected = activeProfile == profile,
-                                    onClick = { onOptionsChange(options.copy(reframeProfile = profile.id)) },
+                                    onClick = { onOptionsChange(options.copy(layoutMode = "reframe", reframeProfile = profile.id)) },
                                     label = { Text(profile.label) }
                                 )
                             }
                         }
                         Text(
-                            text = activeProfile.description,
+                            text = "${activeProfile.description} Zoom only triggers on loud spikes or laughter.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -366,7 +373,7 @@ fun ClipEditorCard(
                             onValueChange = { onOptionsChange(options.copy(webcamBoxTop = it)) },
                             valueRange = 0f..0.72f
                         )
-                    } else if (options.layoutMode == "center" || options.layoutMode == "facetrack") {
+                    } else if (options.layoutMode == "center") {
                         Text("Horizontal crop pan: ${(options.frameCropX * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
                         Slider(
                             value = options.frameCropX,

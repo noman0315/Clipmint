@@ -410,7 +410,7 @@ fun ClipPlayerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${PromptParser.formatSeconds(clip.startSeconds)} – ${PromptParser.formatSeconds(clip.endSeconds)} • ${clip.layout}",
+                        text = "${PromptParser.formatSeconds(clip.startSeconds)} – ${PromptParser.formatSeconds(clip.endSeconds)} • ${com.example.core.render.FaceLayoutAnalyzer.displayLabelForMode(clip.layout)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.78f)
                     )
@@ -549,7 +549,7 @@ fun ClipPlayerScreen(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${PromptParser.formatSeconds(clip.startSeconds)} – ${PromptParser.formatSeconds(clip.endSeconds)} • ${clip.layout}",
+                text = "${PromptParser.formatSeconds(clip.startSeconds)} – ${PromptParser.formatSeconds(clip.endSeconds)} • ${com.example.core.render.FaceLayoutAnalyzer.displayLabelForMode(clip.layout)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.80f)
             )
