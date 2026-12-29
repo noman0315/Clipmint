@@ -473,14 +473,18 @@ object MediaEngineManager {
 
         val command = buildList {
             add(binary.absolutePath)
+            if ("-nostdin" !in args) add("-nostdin")
             addAll(args)
         }
 
         val outputBuffer = StringBuilder()
         var process: Process? = null
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
-        val watchdog: java.util.Timer? = null
-        var timer: java.util.Timer? = watchdog
+        val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val lastOutputMs = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val startedAtMs = lastOutputMs.get()
+        val stallLimitMs = 75_000L
+        var timer: java.util.Timer? = null
         try {
             com.example.core.render.CaptionFontManager.ensureFontsInstalled(context)
             val fontsConf = com.example.core.render.CaptionFontManager.fontsConfFile(context)
@@ -495,24 +499,38 @@ object MediaEngineManager {
             val startedProcess = process
             activeProcesses[processId] = startedProcess
 
-            if (timeoutSeconds > 0L) {
-                timer = java.util.Timer("ffmpeg_watchdog_$processId", true).apply {
-                    schedule(object : java.util.TimerTask() {
-                        override fun run() {
+            val totalLimitMs = if (timeoutSeconds > 0L) timeoutSeconds * 1000L else Long.MAX_VALUE
+            timer = java.util.Timer("ffmpeg_watchdog_$processId", true).apply {
+                scheduleAtFixedRate(object : java.util.TimerTask() {
+                    override fun run() {
+                        val now = System.currentTimeMillis()
+                        val elapsed = now - startedAtMs
+                        val idle = now - lastOutputMs.get()
+                        if (elapsed >= totalLimitMs) {
                             timedOut.set(true)
                             try {
                                 startedProcess.destroyForcibly()
                             } catch (_: Throwable) {
                                 // Ignore
                             }
+                            cancel()
+                        } else if (idle >= stallLimitMs) {
+                            stalled.set(true)
+                            try {
+                                startedProcess.destroyForcibly()
+                            } catch (_: Throwable) {
+                                // Ignore
+                            }
+                            cancel()
                         }
-                    }, timeoutSeconds * 1000L)
-                }
+                    }
+                }, 5_000L, 5_000L)
             }
 
             BufferedReader(InputStreamReader(startedProcess.inputStream)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
+                    lastOutputMs.set(System.currentTimeMillis())
                     val safeLine = line ?: continue
                     if (outputBuffer.length < 32000) {
                         outputBuffer.appendLine(safeLine.take(512))
@@ -527,12 +545,18 @@ object MediaEngineManager {
             }
             val code = startedProcess.waitFor()
             val wasCancelled = !activeProcesses.containsKey(processId)
-            val outText = if (timedOut.get()) {
-                "FFmpeg timed out after ${timeoutSeconds}s. ${outputBuffer.toString().take(400)}"
-            } else {
-                outputBuffer.toString().trim()
+            val aborted = timedOut.get() || stalled.get()
+            val outText = when {
+                stalled.get() -> "FFmpeg stalled with no progress for ${stallLimitMs / 1000}s. ${outputBuffer.toString().take(400)}"
+                timedOut.get() -> "FFmpeg timed out after ${timeoutSeconds}s. ${outputBuffer.toString().take(400)}"
+                else -> outputBuffer.toString().trim()
             }
-            FfmpegResult(if (timedOut.get()) -2 else code, outText, cancelled = wasCancelled && !timedOut.get())
+            val finalCode = when {
+                stalled.get() -> -3
+                timedOut.get() -> -2
+                else -> code
+            }
+            FfmpegResult(finalCode, outText, cancelled = wasCancelled && !aborted)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) {
                 try { process?.destroyForcibly() } catch (_: Throwable) {}

@@ -129,7 +129,8 @@ object ThermalGuard {
     ): Boolean {
         if (requested720p) return true
         if (level == ThermalLevel.HOT || level == ThermalLevel.CRITICAL) return true
-        if (availableRamMb in 1L..800L) return true
+        if (availableRamMb in 1L..1100L) return true
+        if (coolModeEnabled && availableRamMb in 1L..1600L) return true
         if (coolModeEnabled && totalRamMb in 1L..4500L) return true
         return false
     }

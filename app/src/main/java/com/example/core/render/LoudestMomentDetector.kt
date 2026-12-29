@@ -63,9 +63,10 @@ object LoudestMomentDetector {
             var inputDone = false
             var outputDone = false
             var loops = 0
-            val maxLoops = 6000
+            val maxLoops = 4000
+            val scanDeadlineMs = System.currentTimeMillis() + 8_000L
 
-            while (!outputDone && loops++ < maxLoops) {
+            while (!outputDone && loops++ < maxLoops && System.currentTimeMillis() < scanDeadlineMs) {
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {

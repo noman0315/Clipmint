@@ -696,7 +696,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         layoutMode = captionOnlyOpts.layoutMode,
                         encoderMode = settings.value.videoEncoder,
                         editOptions = captionOnlyOpts,
-                        languageCode = language.code
+                        languageCode = language.code,
+                        coolRenderMode = settings.value.coolRenderMode,
+                        thermalGuardEnabled = settings.value.thermalGuardEnabled
                     ),
                     selfTest = selfTestReport.value
                 ) { pct, msg ->
